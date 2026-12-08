@@ -60,13 +60,22 @@ clone folder and ask it to ping the DevKit (section 3). If you prefer to see eac
 pip install mcp pillow pefile capstone
 ```
 
-  (`mcp` is required; `pillow` makes screenshots fast; `pefile` and `capstone` are needed by `devkit_native_spy`.)
+  (`mcp` is required; `pillow` makes screenshots fast; `pefile` and `capstone` are needed by `devkit_native_spy`.
+  The same list is in `requirements.txt` at the root of this repository: `pip install -r requirements.txt` does the same.)
 
 - Only if you want to rebuild the DLL: Visual Studio 2022 or 2026 with the C++ workload (see section 7).
 
 ## 2. Install the plugin in the DevKit
 
-1. Copy the `plugin\DevKitApi` folder into `<DevKit>\Engine\Plugins\`. You must end up with:
+1. Get the files. Clone this repository into a short folder (the examples below use `C:\DevKitApi`):
+
+```bash
+git clone https://github.com/opall11/ARK-Survival-Evolved-DevKitApi-MCP C:\DevKitApi
+```
+
+   No git? On the GitHub page, click **Code → Download ZIP** and extract it so that you get `C:\DevKitApi\README.md`.
+
+2. Copy the `plugin\DevKitApi` folder into `<DevKit>\Engine\Plugins\`. You must end up with:
 
 ```
 <DevKit>\Engine\Plugins\DevKitApi\DevKitApi.uplugin
@@ -74,7 +83,7 @@ pip install mcp pillow pefile capstone
 <DevKit>\Engine\Plugins\DevKitApi\Binaries\Win64\DevKitApi_whitelist.txt
 ```
 
-2. Open `DevKitApi_whitelist.txt` and list the mod folders the AI is allowed to write to, one `/Game/...` root per line:
+3. Open `DevKitApi_whitelist.txt` and list the mod folders the AI is allowed to write to, one `/Game/...` root per line:
 
 ```
 /Game/Mods/DevKitApiTest/
@@ -84,11 +93,11 @@ pip install mcp pillow pefile capstone
    Anything outside these roots is refused (vanilla assets stay untouched). The file is read once at startup: edit it,
    then restart the DevKit.
 
-3. Launch the DevKit as usual. The plugin is enabled by default. Two ways to confirm it loaded:
+4. Launch the DevKit as usual. The plugin is enabled by default. Two ways to confirm it loaded:
    - the Output Log shows a line `LogDevKitApi: [DevKitApi] loaded (socket 127.0.0.1:9877)`;
    - a file `devkitapi.log` appears next to the DLL.
 
-4. From a terminal, ping the socket (the DevKit must be fully open):
+5. From a terminal opened in the repository folder, ping the socket (the DevKit must be fully open):
 
 ```bash
 python tools/ping.py
@@ -297,7 +306,10 @@ Three things the build **must** keep, learned the hard way:
   commands and `ke *` events hit both. Uncheck it to test a single-player (solo) setup.
 - **The full list of things that crash or freeze the DevKit** is in `CLAUDE.md` (section "Never do this"). Read it.
 
-## 8b. Updating from version 1
+## 8b. Updating from an older version
+
+The steps are the same whether you come from version 1 or from 2.0. Your installed version is the `VersionName` line of
+`<DevKit>\Engine\Plugins\DevKitApi\DevKitApi.uplugin`; this repository ships 2.0.1.
 
 1. Back up your current install: the clone folder, `<DevKit>\Engine\Plugins\DevKitApi\` (with your whitelist) and the
    file where the MCP server is registered (`~/.claude.json` or `.mcp.json`).
@@ -315,6 +327,7 @@ plugin/DevKitApi/      ready-to-copy plugin folder (uplugin, DLL, whitelist)
 src/                   DLL source (DevKitApi.cpp + one header per feature, DevKitApi.rc, the engine spy relays .asm) and build.bat
 third_party/           Microsoft Detours 4.0.1 (header + static lib, MIT license) for the engine spy
 mcp/devkit_mcp.py      MCP server for Claude Code
+requirements.txt       Python packages used by the MCP server and the tools
 tools/t3d_graph.py     T3D parser → pseudo-code (used by the read tools)
 tools/t3d_write.py     graph spec → T3D generator (used by devkit_write_graph)
 tools/dk_socket.py     minimal socket client for your own scripts

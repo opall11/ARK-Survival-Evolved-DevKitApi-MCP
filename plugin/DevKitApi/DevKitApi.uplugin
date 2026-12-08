@@ -2,7 +2,7 @@
     "FileVersion": 3,
     "FriendlyName": "DevKitApi",
     "Version": 2,
-    "VersionName": "2.0",
+    "VersionName": "2.0.1",
     "CreatedBy": "OPALL",
     "Description": "Local control socket for the ARK DevKit, driven by Claude Code through an MCP server",
     "Category": "Tools",
