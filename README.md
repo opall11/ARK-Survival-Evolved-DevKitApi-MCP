@@ -32,7 +32,7 @@ DevKit, write the whitelist and register the MCP server itself. You only need th
 two paths and your mod name:
 
 ```
-Install DevKitApi from https://github.com/opall11/DevKitApi for me.
+Install DevKitApi from https://github.com/opall11/ARK-Survival-Evolved-DevKitApi-MCP for me.
 1. Clone the repository into C:\DevKitApi and read its README.md and CLAUDE.md.
 2. My ARK DevKit is installed at C:\ARKDevKit\ARKEditor (the folder that contains Engine and Projects).
    Copy plugin\DevKitApi into <DevKit>\Engine\Plugins\DevKitApi. Ask me before writing anything into the DevKit.
