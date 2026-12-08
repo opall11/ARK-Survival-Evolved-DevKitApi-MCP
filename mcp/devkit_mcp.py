@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-r"""devkit_mcp.py - serveur MCP (stdio) qui pilote le DevKit ARK via le plugin DevKitApi (socket 127.0.0.1:9877).
+r"""devkit_mcp.py - MCP server (stdio) that drives the ARK DevKit through the DevKitApi plugin (socket 127.0.0.1:9877).
 
 Registered in Claude Code (claude mcp add devkit -- python <repo>\mcp\devkit_mcp.py), or in ~/.claude.json :
   {"type":"stdio","command":"python","args":["<repo>\\mcp\\devkit_mcp.py"]}
@@ -10,9 +10,9 @@ Environment (optional) :
   DEVKITAPI_OUT_ROOT folder under which out_file paths are allowed (default: this repository)
   DEVKITAPI_CACHE    cache folder for T3D exports (default: <repo>\cache\t3d)
 
-Protocole DLL : une requete JSON par ligne -> une reponse JSON par ligne
+DLL protocol: one JSON request per line -> one JSON reply per line
   {"id":1,"cmd":"ping"}  ->  {"id":1,"ok":true,"result":"pong","editor_ready":true}
-Chaque outil renvoie la reponse JSON brute de la DLL (texte), ou un message d'erreur clair si le DevKit ne repond pas.
+Each tool returns the raw JSON reply of the DLL (text), or a clear error message if the DevKit does not answer.
 """
 import itertools
 import json
@@ -29,7 +29,7 @@ import t3d_write  # noqa: E402  (tools/t3d_write.py)
 
 try:                                   # mcp 1.x
     from mcp.server.fastmcp import FastMCP
-except ImportError:                    # mcp 2.x : FastMCP renomme MCPServer
+except ImportError:                    # mcp 2.x: FastMCP renamed MCPServer
     from mcp.server.mcpserver import MCPServer as FastMCP
 
 HOST, PORT = "127.0.0.1", 9877
@@ -63,39 +63,39 @@ def _send(payload: dict, timeout: float = 60.0) -> str:
                     break
                 buf += chunk
     except ConnectionRefusedError:
-        return json.dumps({"ok": False, "error": f"connexion refusee sur {HOST}:{PORT} : le DevKit ne tourne pas ou le plugin DevKitApi n'est pas charge"})
+        return json.dumps({"ok": False, "error": f"connection refused on {HOST}:{PORT}: the DevKit is not running or the DevKitApi plugin is not loaded"})
     except socket.timeout:
-        return json.dumps({"ok": False, "error": "timeout : socket ouvert mais pas de reponse (thread principal de l'editeur occupe ?)"})
+        return json.dumps({"ok": False, "error": "timeout: socket open but no reply (editor main thread busy?)"})
     except OSError as e:
-        return json.dumps({"ok": False, "error": f"erreur socket : {e}"})
+        return json.dumps({"ok": False, "error": f"socket error: {e}"})
     return buf.decode("utf-8", "replace").strip()
 
 
 @mcp.tool()
 def devkit_ping() -> str:
-    """Ping du plugin DevKitApi. Renvoie pong + editor_ready (true quand GEditor existe et que l'editeur a fini de demarrer)."""
+    """Pings the DevKitApi plugin. Returns pong + editor_ready (true when GEditor exists and the editor has finished starting)."""
     return _send({"cmd": "ping"})
 
 
 @mcp.tool()
 def devkit_editor_ready() -> str:
-    """Indique si l'editeur est pret (execute sur le thread principal de l'editeur, prouve que la file de commandes fonctionne)."""
+    """Tells whether the editor is ready (runs on the editor main thread, proves that the command queue works)."""
     return _send({"cmd": "editor_ready"})
 
 
 @mcp.tool()
 def devkit_log(text: str) -> str:
-    """Ecrit une ligne '[DevKitApi] <text>' dans l'Output Log du DevKit (categorie LogDevKitApi)."""
+    """Writes a line '[DevKitApi] <text>' to the DevKit Output Log (category LogDevKitApi)."""
     return _send({"cmd": "log", "text": text})
 
 
 @mcp.tool()
 def devkit_exec(command: str, to_log: bool = True, world_path: str = "") -> str:
-    """Execute une commande console de l'editeur (UUnrealEdEngine::Exec), ex. 'DumpConsoleCommands', 'obj list class=Blueprint', 'stat unit'.
-    Renvoie handled (bool) et la sortie texte capturee (tronquee a 64 Ko). to_log=true recopie aussi la sortie dans l'Output Log.
-    world_path (optionnel) = chemin d'un UWorld precis, ex. le monde PIE '/Game/Maps/UEDPIE_0_TheIsland.TheIsland' (trouve par
-    'obj list class=World'), pour les commandes qui agissent sur un monde pendant un Play In Editor : 'ke * MonEvent' (appelle
-    l'event/fonction MonEvent sur tous les acteurs), 'summon X_C'... Sans world_path : GWorld (= le monde EDITEUR, meme en PIE)."""
+    """Runs an editor console command (UUnrealEdEngine::Exec), e.g. 'DumpConsoleCommands', 'obj list class=Blueprint', 'stat unit'.
+    Returns handled (bool) and the captured text output (truncated to 64 KB). to_log=true also copies the output to the Output Log.
+    world_path (optional) = path of a specific UWorld, e.g. the PIE world '/Game/Maps/UEDPIE_0_TheIsland.TheIsland' (found with
+    'obj list class=World'), for commands that act on a world during a Play In Editor session: 'ke * MyEvent' (calls
+    the event/function MyEvent on every actor), 'summon X_C'... Without world_path: GWorld (= the EDITOR world, even during PIE)."""
     req = {"cmd": "exec", "command": command, "to_log": to_log}
     if world_path:
         req["world_path"] = world_path
@@ -104,9 +104,9 @@ def devkit_exec(command: str, to_log: bool = True, world_path: str = "") -> str:
 
 @mcp.tool()
 def devkit_find_object(path: str, class_name: str = "") -> str:
-    """Cherche un objet DEJA CHARGE par chemin complet (StaticFindObject), ex. '/Script/Engine.Actor' ou
+    """Looks up an ALREADY LOADED object by full path (StaticFindObject), e.g. '/Script/Engine.Actor' or
     '/Game/PrimalEarth/CoreBlueprints/Items/PrimalItemResource_Wood.PrimalItemResource_Wood_C'.
-    class_name (optionnel) = chemin de classe pour filtrer, ex. '/Script/CoreUObject.Class'. Renvoie found, path, class, name, flags."""
+    class_name (optional) = class path to filter on, e.g. '/Script/CoreUObject.Class'. Returns found, path, class, name, flags."""
     req = {"cmd": "find_object", "path": path}
     if class_name:
         req["class"] = class_name
@@ -115,31 +115,31 @@ def devkit_find_object(path: str, class_name: str = "") -> str:
 
 @mcp.tool()
 def devkit_load_asset(path: str) -> str:
-    """Charge un asset depuis le disque si necessaire (StaticLoadObject) puis renvoie ses infos, ex.
-    '/Game/Mods/DevKitApiTest/MonBlueprint.MonBlueprint' ou '/Game/PrimalEarth/Dinos/Dodo/Dodo_Character_BP.Dodo_Character_BP'."""
-    # la DLL attend jusqu'a timeout_ms (defaut 600 s pour load_asset) ; le socket attend un peu plus
+    """Loads an asset from disk if needed (StaticLoadObject) then returns its info, e.g.
+    '/Game/Mods/DevKitApiTest/MyBlueprint.MyBlueprint' or '/Game/PrimalEarth/Dinos/Dodo/Dodo_Character_BP.Dodo_Character_BP'."""
+    # the DLL waits up to timeout_ms (default 600 s for load_asset); the socket waits a bit longer
     return _send({"cmd": "load_asset", "path": path, "timeout_ms": 600000}, timeout=620.0)
 
 
 @mcp.tool()
 def devkit_get_property(object_path: str, property_name: str, index: int = 0, cdo: bool = True) -> str:
-    """Lit une propriete UPROPERTY par reflexion (UProperty::ExportText_InContainer). object_path = asset ou classe ;
-    cdo=true (defaut) : si c'est une UClass ou un Blueprint, on lit sur le Class Default Object (les 'defaults').
-    Renvoie value (texte au format ImportText/ExportText), type, array_dim, offset, size."""
+    """Reads a UPROPERTY through reflection (UProperty::ExportText_InContainer). object_path = asset or class;
+    cdo=true (default): if it is a UClass or a Blueprint, the value is read on the Class Default Object (the 'defaults').
+    Returns value (text in ImportText/ExportText format), type, array_dim, offset, size."""
     return _send({"cmd": "get_property", "object": object_path, "property": property_name, "index": index, "cdo": cdo})
 
 
 @mcp.tool()
 def devkit_set_property(object_path: str, property_name: str, value: str, index: int = 0, cdo: bool = True) -> str:
-    """Ecrit une propriete UPROPERTY (UProperty::ImportText) puis PostEditChange + MarkPackageDirty. value au format texte UE
-    (ex. '3.5', 'True', 'Mon texte', '(X=1,Y=2,Z=3)'). Ne sauvegarde pas : appeler devkit_save_package ensuite. Renvoie la valeur relue."""
+    """Writes a UPROPERTY (UProperty::ImportText) then PostEditChange + MarkPackageDirty. value in UE text format
+    (e.g. '3.5', 'True', 'My text', '(X=1,Y=2,Z=3)'). Does not save: call devkit_save_package afterwards. Returns the value read back."""
     return _send({"cmd": "set_property", "object": object_path, "property": property_name, "value": value, "index": index, "cdo": cdo})
 
 
 @mcp.tool()
 def devkit_save_package(package_or_asset: str) -> str:
-    """Sauvegarde un package sur disque (UEditorEngine::SavePackage). Accepte un chemin de package '/Game/Mods/DevKitApiTest/X'
-    ou d'asset '/Game/Mods/DevKitApiTest/X.X'. LISTE BLANCHE : seuls les packages sous /Game/Mods/DevKitApiTest/ sont acceptes (verifie dans la DLL)."""
+    """Saves a package to disk (UEditorEngine::SavePackage). Accepts a package path '/Game/Mods/DevKitApiTest/X'
+    or an asset path '/Game/Mods/DevKitApiTest/X.X'. WHITELIST: only packages under /Game/Mods/DevKitApiTest/ are accepted (checked in the DLL)."""
     req = {"cmd": "save_package"}
     req["asset" if "." in package_or_asset.rsplit("/", 1)[-1] else "package"] = package_or_asset
     return _send(req, timeout=300.0)
@@ -147,8 +147,8 @@ def devkit_save_package(package_or_asset: str) -> str:
 
 @mcp.tool()
 def devkit_duplicate_asset(source_path: str, dest_package: str, dest_name: str = "") -> str:
-    """Duplique un asset (StaticDuplicateObject) dans un nouveau package sous /Game/Mods/DevKitApiTest/ (liste blanche DLL),
-    notifie l'Asset Registry et marque le package dirty. dest_name defaut = dernier segment de dest_package. Ne sauvegarde pas."""
+    """Duplicates an asset (StaticDuplicateObject) into a new package under /Game/Mods/DevKitApiTest/ (DLL whitelist),
+    notifies the Asset Registry and marks the package dirty. dest_name default = last segment of dest_package. Does not save."""
     req = {"cmd": "duplicate_asset", "source": source_path, "dest_package": dest_package}
     if dest_name:
         req["dest_name"] = dest_name
@@ -157,8 +157,8 @@ def devkit_duplicate_asset(source_path: str, dest_package: str, dest_name: str =
 
 @mcp.tool()
 def devkit_create_blueprint(parent_class: str, package: str, name: str = "") -> str:
-    """Cree un Blueprint (FKismetEditorUtilities::CreateBlueprint) derive de parent_class (ex. '/Script/Engine.Actor' ou
-    '/Game/.../X.X_C') dans package sous /Game/Mods/DevKitApiTest/ (liste blanche DLL). Notifie l'Asset Registry + dirty. Ne sauvegarde pas."""
+    """Creates a Blueprint (FKismetEditorUtilities::CreateBlueprint) derived from parent_class (e.g. '/Script/Engine.Actor' or
+    '/Game/.../X.X_C') in package under /Game/Mods/DevKitApiTest/ (DLL whitelist). Notifies the Asset Registry + dirty. Does not save."""
     req = {"cmd": "create_blueprint", "parent_class": parent_class, "package": package}
     if name:
         req["name"] = name
@@ -167,15 +167,15 @@ def devkit_create_blueprint(parent_class: str, package: str, name: str = "") -> 
 
 @mcp.tool()
 def devkit_compile_blueprint(blueprint_path: str) -> str:
-    """Compile un Blueprint (FKismetEditorUtilities::CompileBlueprint) et renvoie son statut (UpToDate / Error /
-    UpToDateWithWarnings...), errors, warnings et messages [{severity, text}] = les lignes LogBlueprint '[compiler X] ...'
-    du compilateur Kismet capturees pendant la compilation (chaque message cite le noeud fautif)."""
+    """Compiles a Blueprint (FKismetEditorUtilities::CompileBlueprint) and returns its status (UpToDate / Error /
+    UpToDateWithWarnings...), errors, warnings and messages [{severity, text}] = the LogBlueprint lines '[compiler X] ...'
+    of the Kismet compiler captured during compilation (each message names the faulty node)."""
     return _send({"cmd": "compile_blueprint", "blueprint": blueprint_path}, timeout=300.0)
 
 
 # ---------------------------------------------------------------------------------------------------------
-# Phase 4 ECRITURE (DLL : add_variable / remove_variable / add_function / remove_graph / paste_t3d / link_pins / list_nodes)
-# Tout est refuse par la DLL hors /Game/Mods/DevKitApiTest/ (liste blanche sur le package reel du Blueprint).
+# Phase 4 WRITING (DLL: add_variable / remove_variable / add_function / remove_graph / paste_t3d / link_pins / list_nodes)
+# Everything outside /Game/Mods/DevKitApiTest/ is refused by the DLL (whitelist checked on the Blueprint's real package).
 # ---------------------------------------------------------------------------------------------------------
 def _pin_type_args(type_str: str, prefix: str = "") -> dict:
     d = t3d_write.parse_type(type_str)
@@ -193,7 +193,7 @@ def _parse_pin_list(s: str) -> list:
     for part in [p.strip() for p in (s or "").split(",") if p.strip()]:
         name, _, typ = part.partition(":")
         if not typ:
-            raise ValueError("pin sans type : " + part)
+            raise ValueError("pin without type: " + part)
         res.append((name.strip(), typ.strip()))
     return res
 
@@ -201,11 +201,11 @@ def _parse_pin_list(s: str) -> list:
 @mcp.tool()
 def devkit_add_variable(blueprint_path: str, name: str, type: str = "int", default: str = "", replicated: bool = False,
                         rep_notify: str = "", category: str = "", rep_condition: int = -1) -> str:
-    """ECRITURE. Ajoute une variable membre a un Blueprint (FBlueprintEditorUtils::AddMemberVariable, FEdGraphPinType construit par
-    reflexion). type : 'int' 'float' 'bool' 'string' 'name' 'text' 'byte' 'double' | 'object:/Script/Engine.Actor' | 'class:/Script/...'
-    | 'struct:/Script/Engine.Actor:BPNetExecParams' | suffixe '[]' = tableau. replicated=true -> CPF_Net ; rep_notify='OnRep_X' ->
-    RepNotify + CPF_Net ; category = categorie d'affichage ; rep_condition = ELifetimeCondition (-1 = inchange).
-    Ne sauvegarde pas (save_package ensuite). Liste blanche /Game/Mods/DevKitApiTest/."""
+    """WRITE. Adds a member variable to a Blueprint (FBlueprintEditorUtils::AddMemberVariable, FEdGraphPinType built through
+    reflection). type: 'int' 'float' 'bool' 'string' 'name' 'text' 'byte' 'double' | 'object:/Script/Engine.Actor' | 'class:/Script/...'
+    | 'struct:/Script/Engine.Actor:BPNetExecParams' | suffix '[]' = array. replicated=true -> CPF_Net; rep_notify='OnRep_X' ->
+    RepNotify + CPF_Net; category = display category; rep_condition = ELifetimeCondition (-1 = unchanged).
+    Does not save (save_package afterwards). Whitelist /Game/Mods/DevKitApiTest/."""
     req = {"cmd": "add_variable", "blueprint": blueprint_path, "name": name, "replicated": replicated}
     req.update(_pin_type_args(type))
     if default != "":
@@ -221,17 +221,17 @@ def devkit_add_variable(blueprint_path: str, name: str, type: str = "int", defau
 
 @mcp.tool()
 def devkit_remove_variable(blueprint_path: str, name: str) -> str:
-    """ECRITURE. Supprime une variable membre (FBlueprintEditorUtils::RemoveMemberVariable). Liste blanche DLL."""
+    """WRITE. Removes a member variable (FBlueprintEditorUtils::RemoveMemberVariable). DLL whitelist."""
     return _send({"cmd": "remove_variable", "blueprint": blueprint_path, "name": name}, timeout=300.0)
 
 
 @mcp.tool()
 def devkit_add_function(blueprint_path: str, name: str, inputs: str = "", outputs: str = "", override: bool = False) -> str:
-    """ECRITURE. Cree un graph de fonction (CreateNewGraph + equivalent d'AddFunctionGraph : entree + sortie, flags
-    BlueprintCallable|BlueprintEvent|Public, entree editable). inputs/outputs = 'Nom:type, Nom2:type' (types comme add_variable).
-    override=true : name = fonction de la classe parente a surcharger (ex. BPServerHandleNetExecCommand) -> entree/sortie
-    generees depuis la UFunction (inputs/outputs ignores). Renvoie graph, entry_node, result_node (noms d'objets a utiliser
-    dans les liens '@<nom>' de devkit_write_graph / devkit_link_pins). Liste blanche DLL."""
+    """WRITE. Creates a function graph (CreateNewGraph + equivalent of AddFunctionGraph: entry + result, flags
+    BlueprintCallable|BlueprintEvent|Public, editable entry). inputs/outputs = 'Name:type, Name2:type' (types as in add_variable).
+    override=true: name = function of the parent class to override (e.g. BPServerHandleNetExecCommand) -> entry/result
+    generated from the UFunction (inputs/outputs ignored). Returns graph, entry_node, result_node (object names to use
+    in the '@<name>' links of devkit_write_graph / devkit_link_pins). DLL whitelist."""
     req = {"cmd": "add_function", "blueprint": blueprint_path, "name": name, "override": override}
     for i, (pn, pt) in enumerate(_parse_pin_list(inputs)):
         req["in%d_name" % i] = pn
@@ -244,41 +244,41 @@ def devkit_add_function(blueprint_path: str, name: str, inputs: str = "", output
 
 @mcp.tool()
 def devkit_remove_graph(blueprint_path: str, graph: str) -> str:
-    """ECRITURE. Supprime un graph de fonction/macro (FBlueprintEditorUtils::RemoveGraph). Refuse les pages d'ubergraph. Liste blanche DLL."""
+    """WRITE. Removes a function/macro graph (FBlueprintEditorUtils::RemoveGraph). Refuses ubergraph pages. DLL whitelist."""
     return _send({"cmd": "remove_graph", "blueprint": blueprint_path, "graph": graph}, timeout=300.0)
 
 
 @mcp.tool()
 def devkit_list_nodes(blueprint_path: str, graph: str) -> str:
-    """LECTURE. Liste les noeuds d'un graph (nom d'objet, classe, position, pins : nom, sens, type, nb de liens, defaut).
-    graph = nom ('EventGraph', 'MaFonction') ou chemin objet complet. Plus leger qu'un export T3D ; sert a verifier un paste."""
+    """READ. Lists the nodes of a graph (object name, class, position, pins: name, direction, type, link count, default).
+    graph = name ('EventGraph', 'MyFunction') or full object path. Lighter than a T3D export; used to check a paste."""
     return _send({"cmd": "list_nodes", "blueprint": blueprint_path, "graph": graph}, timeout=120.0)
 
 
 @mcp.tool()
 def devkit_paste_t3d(blueprint_path: str, graph: str, t3d: str, reconstruct: bool = True, offset_x: int = 0, offset_y: int = 0) -> str:
-    """ECRITURE. Colle du T3D 'presse-papiers' (blocs 'Begin Object Class=K2Node_... Name=...' au niveau 0, pins EdGraphPin imbriquees,
-    format de FEdGraphUtilities::ExportNodesToText) dans un graph : ImportNodesFromText + CreateNewGuid + PostPasteNode
-    (+ ReconstructNode sur chaque K2Node si reconstruct=true : le moteur regenere les pins depuis la fonction/variable/struct en
-    gardant liens et defauts par nom). Les liens vers des noeuds absents du T3D sont casses par le moteur -> devkit_link_pins.
-    Renvoie les noeuds crees (nom d'objet, classe, nb de pins) et le journal d'import. Liste blanche DLL."""
+    """WRITE. Pastes 'clipboard' T3D (blocks 'Begin Object Class=K2Node_... Name=...' at level 0, nested EdGraphPin pins,
+    format of FEdGraphUtilities::ExportNodesToText) into a graph: ImportNodesFromText + CreateNewGuid + PostPasteNode
+    (+ ReconstructNode on each K2Node if reconstruct=true: the engine regenerates the pins from the function/variable/struct,
+    keeping links and defaults by name). Links to nodes absent from the T3D are broken by the engine -> devkit_link_pins.
+    Returns the created nodes (object name, class, pin count) and the import log. DLL whitelist."""
     return _send({"cmd": "paste_t3d", "blueprint": blueprint_path, "graph": graph, "t3d": t3d, "reconstruct": reconstruct,
                   "offset_x": offset_x, "offset_y": offset_y}, timeout=300.0)
 
 
 @mcp.tool()
 def devkit_link_pins(blueprint_path: str, graph: str, from_node: str, from_pin: str, to_node: str, to_pin: str, force: bool = False) -> str:
-    """ECRITURE. Relie deux pins par NOM D'OBJET de noeud (ex. 'K2Node_FunctionEntry_0', ou le nom renvoye par paste/write_graph)
-    et NOM DE PIN ('then', 'execute', 'ReturnValue'...). UEdGraphSchema_K2::TryCreateConnection (valide les types, remplace un lien
-    exec existant) ; force=true = UEdGraphPin::MakeLinkTo sans validation. Liste blanche DLL."""
+    """WRITE. Links two pins by node OBJECT NAME (e.g. 'K2Node_FunctionEntry_0', or the name returned by paste/write_graph)
+    and PIN NAME ('then', 'execute', 'ReturnValue'...). UEdGraphSchema_K2::TryCreateConnection (checks types, replaces an existing
+    exec link); force=true = UEdGraphPin::MakeLinkTo without validation. DLL whitelist."""
     return _send({"cmd": "link_pins", "blueprint": blueprint_path, "graph": graph, "from": from_node, "from_pin": from_pin,
                   "to": to_node, "to_pin": to_pin, "force": force}, timeout=120.0)
 
 
 @mcp.tool()
 def devkit_set_pin_default(blueprint_path: str, graph: str, node: str, pin: str, value: str = "", object_path: str = "") -> str:
-    """ECRITURE. Valeur par defaut d'une pin d'un noeud EXISTANT (ex. ReturnValue du K2Node_FunctionResult cree par add_function) :
-    value (texte, UEdGraphSchema_K2::TrySetDefaultValue) ou object_path (pin objet/classe, TrySetDefaultObject). Liste blanche DLL."""
+    """WRITE. Default value of a pin of an EXISTING node (e.g. ReturnValue of the K2Node_FunctionResult created by add_function):
+    value (text, UEdGraphSchema_K2::TrySetDefaultValue) or object_path (object/class pin, TrySetDefaultObject). DLL whitelist."""
     req = {"cmd": "set_pin_default", "blueprint": blueprint_path, "graph": graph, "node": node, "pin": pin}
     if object_path:
         req["object"] = object_path
@@ -289,9 +289,9 @@ def devkit_set_pin_default(blueprint_path: str, graph: str, node: str, pin: str,
 
 @mcp.tool()
 def devkit_pie(action: str = "start", at_player_start: bool = True) -> str:
-    """PIE. action='start' : demande une session Play In Editor sur la map ouverte (UEditorEngine::RequestPlaySession, nouvelle
-    fenetre, demarree au tick suivant) ; 'stop' : RequestEndPlayMap ; 'world' : renvoie le chemin du monde PIE courant
-    (obj list class=World, nom UEDPIE_*) a passer a devkit_exec(world_path) / devkit_console_command."""
+    """PIE. action='start': requests a Play In Editor session on the open map (UEditorEngine::RequestPlaySession, new
+    window, started on the next tick); 'stop': RequestEndPlayMap; 'world': returns the path of the current PIE world
+    (obj list class=World, name UEDPIE_*) to pass to devkit_exec(world_path) / devkit_console_command."""
     if action == "world":
         out = _exec("obj list class=World")
         worlds = re.findall(r"World (\S*UEDPIE_\d+_\S+)", out)
@@ -301,14 +301,14 @@ def devkit_pie(action: str = "start", at_player_start: bool = True) -> str:
 
 @mcp.tool()
 def devkit_console_command(world_path: str, command: str) -> str:
-    """PIE. Execute une commande console COMME LE JOUEUR (APlayerController::ConsoleCommand du 1er PlayerController du monde donne,
-    prefixe 'cheat' d'ARK compris), ex. world_path=<monde PIE> command='cheat summon BP_X_C'. Renvoie la sortie."""
+    """PIE. Runs a console command AS THE PLAYER (APlayerController::ConsoleCommand of the 1st PlayerController of the given world,
+    ARK's 'cheat' prefix included), e.g. world_path=<PIE world> command='cheat summon BP_X_C'. Returns the output."""
     return _send({"cmd": "console_command", "world_path": world_path, "command": command}, timeout=120.0)
 
 
 @mcp.tool()
 def devkit_write_graph(blueprint_path: str, graph: str, spec_json: str, reconstruct: bool = True) -> str:
-    """ECRITURE. Ecrit un lot de noeuds + liens dans un graph a partir d'une spec JSON compacte (voir tools/t3d_write.py) :
+    """WRITE. Writes a batch of nodes + links into a graph from a compact JSON spec (see tools/t3d_write.py):
     {"nodes":[{"id":"ev","type":"custom_event","name":"Ping","params":[["Count","int"]],"net":"server"},
               {"id":"c","type":"call","class":"/Script/Engine.KismetSystemLibrary","function":"PrintString","static":true,
                "defaults":{"InString":"hi"},"pos":[400,0]}, {"id":"g","type":"var_get","name":"N","vtype":"int"},
@@ -317,19 +317,19 @@ def devkit_write_graph(blueprint_path: str, graph: str, spec_json: str, reconstr
               {"id":"m","type":"make_struct","struct":"/Script/Engine.Actor:BPNetExecParams","fields":[["IntParam1","int"]]},
               {"id":"e","type":"event","class":"/Script/Engine.Actor","function":"ReceiveBeginPlay"}, {"id":"q","type":"sequence","outputs":2}],
      "links":[["ev","then","c","execute"], ["@K2Node_FunctionEntry_0","then","b","execute"], ["b","then","@K2Node_FunctionResult_0","execute"]]}
-    Genere le T3D (t3d_write.GraphBuilder), le colle (paste_t3d), puis pose les liens '@<NomObjet>' vers les noeuds deja
-    presents (entree/sortie de fonction) par link_pins. Renvoie ids -> noms d'objets, resultat du paste et des liens externes."""
+    Generates the T3D (t3d_write.GraphBuilder), pastes it (paste_t3d), then makes the '@<ObjectName>' links to nodes already
+    present (function entry/result) with link_pins. Returns ids -> object names, result of the paste and of the external links."""
     try:
         g = t3d_write.GraphBuilder.from_spec(spec_json)
         text = g.t3d()
     except (ValueError, KeyError, json.JSONDecodeError) as e:
-        return json.dumps({"ok": False, "error": "spec invalide : %s" % e})
+        return json.dumps({"ok": False, "error": "invalid spec: %s" % e})
     names = g.obj_names()
     raw = _send({"cmd": "paste_t3d", "blueprint": blueprint_path, "graph": graph, "t3d": text, "reconstruct": reconstruct}, timeout=300.0)
     try:
         pasted = json.loads(raw)
     except json.JSONDecodeError:
-        return json.dumps({"ok": False, "error": "reponse paste illisible : " + raw[:300]})
+        return json.dumps({"ok": False, "error": "unreadable paste reply: " + raw[:300]})
     result = {"ok": bool(pasted.get("ok")), "names": names, "t3d_chars": len(text), "paste": pasted.get("result") or pasted.get("error"), "links": []}
     if not pasted.get("ok"):
         return json.dumps(result, ensure_ascii=False)
@@ -348,17 +348,17 @@ def devkit_write_graph(blueprint_path: str, graph: str, spec_json: str, reconstr
 
 @mcp.tool()
 def devkit_add_component(blueprint_path: str, component_class: str, name: str) -> str:
-    """Ajoute un composant au SimpleConstructionScript d'un Blueprint d'acteur (USimpleConstructionScript::CreateNode + AddNode,
-    puis MarkBlueprintAsStructurallyModified). component_class ex. '/Script/Engine.StaticMeshComponent'. Compiler ensuite."""
+    """Adds a component to the SimpleConstructionScript of an actor Blueprint (USimpleConstructionScript::CreateNode + AddNode,
+    then MarkBlueprintAsStructurallyModified). component_class e.g. '/Script/Engine.StaticMeshComponent'. Compile afterwards."""
     return _send({"cmd": "add_component", "blueprint": blueprint_path, "component_class": component_class, "name": name}, timeout=300.0)
 
 
 # ---------------------------------------------------------------------------------------------------------
-# Lecture seule cote Python (aucune commande DLL nouvelle) : obj export T3D via exec -> t3d_graph.py
+# Read-only, Python side (no new DLL command): obj export T3D via exec -> t3d_graph.py
 # ---------------------------------------------------------------------------------------------------------
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CACHE_DIR = Path(os.environ.get("DEVKITAPI_CACHE") or (REPO_ROOT / "cache" / "t3d"))
-OUT_ROOT = Path(os.environ.get("DEVKITAPI_OUT_ROOT") or REPO_ROOT)   # seule racine autorisee pour out_file
+OUT_ROOT = Path(os.environ.get("DEVKITAPI_OUT_ROOT") or REPO_ROOT)   # only root allowed for out_file
 DEFAULT_MAX_INLINE = 60000
 
 
@@ -367,19 +367,19 @@ class ReadError(Exception):
 
 
 def _exec(command: str, timeout: float = 300.0) -> str:
-    """exec DLL sans echo dans l'Output Log ; renvoie la sortie capturee, leve ReadError si la DLL dit non"""
+    """DLL exec without echo in the Output Log; returns the captured output, raises ReadError if the DLL says no"""
     raw = _send({"cmd": "exec", "command": command, "to_log": False}, timeout=timeout)
     try:
         r = json.loads(raw)
     except json.JSONDecodeError:
-        raise ReadError("reponse DLL illisible : " + raw[:300])
+        raise ReadError("unreadable DLL reply: " + raw[:300])
     if not r.get("ok"):
         raise ReadError(r.get("error", raw[:300]))
     return (r.get("result") or {}).get("output", "")
 
 
 def _safe_name(object_path: str) -> str:
-    """nom de fichier court et unique : 8 car. de hash + fin du chemin (limite MAX_PATH Windows = 260 car. au total)"""
+    """short unique file name: 8 hash chars + end of the path (Windows MAX_PATH limit = 260 chars in total)"""
     import hashlib
     h = hashlib.md5(object_path.encode("utf-8")).hexdigest()[:8]
     tail = re.sub(r"[^A-Za-z0-9_.-]+", "_", object_path.strip("/").split("/")[-1])[-70:]
@@ -387,7 +387,7 @@ def _safe_name(object_path: str) -> str:
 
 
 def _export(object_path: str, tag: str = "") -> Path:
-    """obj export type=Object -> fichier T3D dans le cache (ecrit par l'editeur). Leve ReadError si rien n'est produit."""
+    """obj export type=Object -> T3D file in the cache (written by the editor). Raises ReadError if nothing is produced."""
     d = CACHE_DIR / (tag or "misc")
     d.mkdir(parents=True, exist_ok=True)
     f = d / (_safe_name(object_path) + ".t3d")
@@ -395,16 +395,16 @@ def _export(object_path: str, tag: str = "") -> Path:
         f.unlink()
     out = _exec("obj export type=Object name=%s file=%s" % (object_path, f))
     if not f.exists():
-        raise ReadError("obj export n'a rien produit pour %s (objet non charge ? chemin faux ?) : %s"
-                        % (object_path, out.strip()[:300] or "aucune sortie"))
+        raise ReadError("obj export produced nothing for %s (object not loaded? wrong path?): %s"
+                        % (object_path, out.strip()[:300] or "no output"))
     return f
 
 
 def _objdump(object_path: str) -> dict:
-    """obj dump -> {prop: valeur | [valeurs]} (tronque par l'editeur a 100 elements/tableau et 64 Ko : usage = en-tetes)"""
+    """obj dump -> {prop: value | [values]} (truncated by the editor to 100 elements/array and 64 KB: use = headers)"""
     out = _exec("obj dump " + object_path)
     if "Property dump for object" not in out:
-        raise ReadError("obj dump a echoue pour %s : %s" % (object_path, out.strip()[:300]))
+        raise ReadError("obj dump failed for %s: %s" % (object_path, out.strip()[:300]))
     props = {}
     for line in out.splitlines():
         m = re.match(r"^\s{2}([A-Za-z_]\w*)(?:\((\d+)\))?=(.*)$", line)
@@ -453,19 +453,19 @@ RE_LOGPREFIX = re.compile(r"^\[[^\]]*\]\[\s*\d+\]LogDevKitApi:\s?")
 
 
 def _objdump_full(object_path: str) -> dict:
-    """obj dump COMPLET : la reponse DLL est coupee a 64 Ko, l'Output Log ne l'est pas -> on encadre le dump de deux
-    marqueurs (devkit_log), on force FLUSHLOG, puis on relit ShooterGame.log. Les tableaux > 100 elements restent coupes
-    par l'editeur lui-meme ('... N more elements') : signales dans truncated_arrays. Repli = reponse DLL si le log
-    n'est pas lisible."""
+    """FULL obj dump: the DLL reply is cut at 64 KB, the Output Log is not -> the dump is framed by two
+    markers (devkit_log), FLUSHLOG is forced, then ShooterGame.log is read back. Arrays > 100 elements stay cut
+    by the editor itself ('... N more elements'): reported in truncated_arrays. Fallback = DLL reply if the log
+    is not readable."""
     tag = "%d_%d" % (int(time.time() * 1000), next(_ids))
     _send({"cmd": "log", "text": "READOBJ BEGIN " + tag})
     resp = _send({"cmd": "exec", "command": "obj dump " + object_path, "to_log": True}, timeout=300.0)
     _send({"cmd": "log", "text": "READOBJ END " + tag})
     _send({"cmd": "exec", "command": "FLUSHLOG", "to_log": False})
     text, source = None, "log"
-    for _ in range(120):                       # jusqu'a 30 s : le flush du log peut tarder quand l'editeur est charge
+    for _ in range(120):                       # up to 30 s: the log flush can be slow when the editor is busy
         if LOG_FILE.exists():
-            with open(LOG_FILE, "rb") as f:    # on ne lit que la fin du fichier (le log grossit de plusieurs Mo/session)
+            with open(LOG_FILE, "rb") as f:    # read only the end of the file (the log grows by several MB per session)
                 f.seek(0, os.SEEK_END)
                 size = f.tell()
                 f.seek(max(0, size - 8_000_000))
@@ -479,12 +479,12 @@ def _objdump_full(object_path: str) -> dict:
         try:
             r = json.loads(resp)
         except json.JSONDecodeError:
-            raise ReadError("obj dump : reponse illisible pour " + object_path)
+            raise ReadError("obj dump: unreadable reply for " + object_path)
         if not r.get("ok"):
-            raise ReadError("obj dump a echoue pour %s : %s" % (object_path, r.get("error", "")))
-        text, source = (r.get("result") or {}).get("output", ""), "response(tronquee 64 Ko)"
+            raise ReadError("obj dump failed for %s: %s" % (object_path, r.get("error", "")))
+        text, source = (r.get("result") or {}).get("output", ""), "response(truncated 64 KB)"
     if "Property dump for object" not in text:
-        raise ReadError("obj dump a echoue pour %s : %s" % (object_path, text.strip()[-300:]))
+        raise ReadError("obj dump failed for %s: %s" % (object_path, text.strip()[-300:]))
     props, trunc, last = {}, [], None
     for line in text.splitlines():
         line = RE_LOGPREFIX.sub("", line)
@@ -504,8 +504,8 @@ def _objdump_full(object_path: str) -> dict:
 
 
 def _merged_obj(object_path: str, tag: str):
-    """T3D (tableaux complets mais certaines proprietes non exportees : transient/config...) + obj dump complet
-    (toutes les proprietes, tableaux coupes a 100). Le T3D gagne quand il a la propriete."""
+    """T3D (full arrays but some properties not exported: transient/config...) + full obj dump
+    (all properties, arrays cut at 100). The T3D wins when it has the property."""
     f = _export(object_path, tag)
     obj = t3d_graph.first(t3d_graph.parse(f))
     dump = _objdump_full(object_path)
@@ -515,7 +515,7 @@ def _merged_obj(object_path: str, tag: str):
             obj.props[k] = v
             added += 1
     t3d_arrays = {k for k, v in t3d_graph.first(t3d_graph.parse(f)).props.items() if isinstance(v, dict)}
-    # tableaux coupes a 100 par obj dump ET absents du T3D -> completes par get_property (ExportText du tableau entier)
+    # arrays cut at 100 by obj dump AND absent from the T3D -> completed by get_property (ExportText of the whole array)
     completed, still_truncated = [], []
     for t in dump["truncated_arrays"]:
         k = t.split(" ")[0]
@@ -538,7 +538,7 @@ def _merged_obj(object_path: str, tag: str):
 
 
 def _split_top(s: str):
-    """decoupe 'a,b,(c,d),"e,f"' sur les virgules de niveau 0 (parentheses et guillemets respectes)"""
+    """splits 'a,b,(c,d),"e,f"' on level-0 commas (parentheses and quotes respected)"""
     out, cur, depth, inq = [], "", 0, False
     for ch in s:
         if ch == '"':
@@ -559,7 +559,7 @@ def _split_top(s: str):
 
 
 def _split_asset(path: str):
-    """'/Game/A/B.B' | '/Game/A/B' | '/Game/A/B.B_C' -> (package, nom, chemin asset)"""
+    """'/Game/A/B.B' | '/Game/A/B' | '/Game/A/B.B_C' -> (package, name, asset path)"""
     path = path.strip()
     if path.startswith("Blueprint'") or path.startswith("BlueprintGeneratedClass'"):
         path = path.split("'", 1)[1].rstrip("'")
@@ -586,7 +586,7 @@ def _parent_cdo(parent_class_value: str) -> str:
 
 
 def _finish(result: dict, out_file: str, max_inline: int, stem: str) -> str:
-    """renvoie le JSON inline s'il est petit, sinon l'ecrit (out_file sous OUT_ROOT = le depot, ou cache) et renvoie un resume"""
+    """returns the JSON inline if it is small, otherwise writes it (out_file under OUT_ROOT = the repository, or cache) and returns a summary"""
     text = json.dumps(result, ensure_ascii=False, indent=1)
     target = None
     if out_file:
@@ -594,7 +594,7 @@ def _finish(result: dict, out_file: str, max_inline: int, stem: str) -> str:
         try:
             target.resolve().relative_to(OUT_ROOT.resolve())
         except ValueError:
-            return json.dumps({"ok": False, "error": "out_file doit etre sous %s" % OUT_ROOT})
+            return json.dumps({"ok": False, "error": "out_file must be under %s" % OUT_ROOT})
     elif len(text) > max_inline:
         target = CACHE_DIR / "json" / ("%s_%d.json" % (stem, int(time.time())))
     if target is None:
@@ -603,19 +603,19 @@ def _finish(result: dict, out_file: str, max_inline: int, stem: str) -> str:
     target.write_text(text, encoding="utf-8")
     summary = {k: v for k, v in result.items() if k in ("ok", "object", "blueprint", "parent", "summary")}
     summary.update({"written": str(target), "bytes": len(text),
-                    "note": "resultat complet ecrit dans le fichier (trop gros pour une reponse inline ou out_file demande)"})
+                    "note": "full result written to the file (too big for an inline reply, or out_file requested)"})
     return json.dumps(summary, ensure_ascii=False, indent=1)
 
 
 @mcp.tool()
 def devkit_read_object(path: str, diff_against: str = "", out_file: str = "", max_inline: int = DEFAULT_MAX_INLINE) -> str:
-    """LECTURE SEULE. Exporte un objet charge (CDO, composant, graph, SCS...) en T3D complet via 'obj export type=Object'
-    (aucune troncature, contrairement a 'obj dump' : 100 elements/tableau, 64 Ko) et le renvoie en JSON
-    {class, name, props, subobjects}. path = chemin objet complet, ex. '/Game/Mods/X/BP.Default__BP_C' (CDO) ou
-    '/Game/Mods/X/BP.BP_C:SimpleConstructionScript_0'. diff_against = 2e objet (ex. CDO du parent) -> ajoute
-    diff {only_a (enfant seul), only_b (parent seul), changed {a,b}} sur les proprietes aplaties 'Sous/Prop(i)'.
-    Gros resultats : ecrits dans out_file (sous OUT_ROOT = le depot) ou dans le cache, reponse = resume + chemin.
-    N'ecrit jamais dans les assets ; le seul fichier produit est le T3D/JSON sous <repo>/cache."""
+    """READ ONLY. Exports a loaded object (CDO, component, graph, SCS...) as full T3D via 'obj export type=Object'
+    (no truncation, unlike 'obj dump': 100 elements/array, 64 KB) and returns it as JSON
+    {class, name, props, subobjects}. path = full object path, e.g. '/Game/Mods/X/BP.Default__BP_C' (CDO) or
+    '/Game/Mods/X/BP.BP_C:SimpleConstructionScript_0'. diff_against = 2nd object (e.g. CDO of the parent) -> adds
+    diff {only_a (child only), only_b (parent only), changed {a,b}} on the flattened properties 'Sub/Prop(i)'.
+    Big results: written to out_file (under OUT_ROOT = the repository) or to the cache, reply = summary + path.
+    Never writes to assets; the only file produced is the T3D/JSON under <repo>/cache."""
     try:
         obj, info = _merged_obj(path, "objects")
         result = {"ok": True, "object": path, "sources": info, "data": t3d_graph.obj_to_dict(obj)}
@@ -634,22 +634,22 @@ def devkit_read_object(path: str, diff_against: str = "", out_file: str = "", ma
 @mcp.tool()
 def devkit_read_blueprint(path: str, graph: str = "", format: str = "pseudo", include_cdo: bool = True,
                           include_components: bool = True, out_file: str = "", max_inline: int = DEFAULT_MAX_INLINE) -> str:
-    """LECTURE SEULE. Reconstitue un Blueprint complet sans toucher a l'asset : parent, variables (NewVariables),
-    composants du SimpleConstructionScript (+ proprietes surchargees des templates), surcharges du CDO par rapport au
-    CDO du parent, et TOUS les graphs (Ubergraph/Function/Macro/Delegate) exportes en T3D via 'obj export' puis
-    decodes par t3d_graph.py : noeuds, pins, liens, valeurs par defaut.
-    path = '/Game/Mods/X/BP.BP' (ou '/Game/Mods/X/BP', ou la classe '..._C'). L'asset est charge si besoin (load_asset).
-    graph = ne sortir qu'un graph (nom exact, ex. 'ProcessMessage'). format = 'pseudo' (pseudo-code texte, defaut)
-    | 'json' (noeuds/pins/liens) | 'both'. Gros resultats (ex. 400 noeuds) : ecrits dans out_file (sous OUT_ROOT = le depot)
-    ou dans le cache, reponse = resume + chemin du fichier a lire ensuite."""
+    """READ ONLY. Rebuilds a whole Blueprint without touching the asset: parent, variables (NewVariables),
+    SimpleConstructionScript components (+ overridden properties of the templates), CDO overrides compared with the
+    parent's CDO, and ALL graphs (Ubergraph/Function/Macro/Delegate) exported as T3D via 'obj export' then
+    decoded by t3d_graph.py: nodes, pins, links, default values.
+    path = '/Game/Mods/X/BP.BP' (or '/Game/Mods/X/BP', or the class '..._C'). The asset is loaded if needed (load_asset).
+    graph = output only one graph (exact name, e.g. 'ProcessMessage'). format = 'pseudo' (text pseudo-code, default)
+    | 'json' (nodes/pins/links) | 'both'. Big results (e.g. 400 nodes): written to out_file (under OUT_ROOT = the repository)
+    or to the cache, reply = summary + path of the file to read next."""
     fmt = format.lower().strip()
     if fmt not in ("pseudo", "json", "both"):
-        return json.dumps({"ok": False, "error": "format doit etre pseudo | json | both"})
+        return json.dumps({"ok": False, "error": "format must be pseudo | json | both"})
     try:
         pkg, name, asset = _split_asset(path)
         loaded = json.loads(_send({"cmd": "load_asset", "path": asset, "timeout_ms": 600000}, timeout=620.0))
         if not loaded.get("ok") or not (loaded.get("result") or {}).get("found"):
-            raise ReadError("asset introuvable : %s (%s)" % (asset, loaded.get("error", "")))
+            raise ReadError("asset not found: %s (%s)" % (asset, loaded.get("error", "")))
         bp = _objdump(asset)
         parent_class = bp.get("ParentClass", "")
         gen_class = _ref_path(bp.get("GeneratedClass", "")) or "%s.%s_C" % (pkg, name)
@@ -671,7 +671,7 @@ def devkit_read_blueprint(path: str, graph: str = "", format: str = "pseudo", in
                 "rep_condition": s.get("RepCondition", ""),
             })
         if len(bp.get("NewVariables", []) if isinstance(bp.get("NewVariables"), list) else []) >= 100:
-            result["notes"].append("NewVariables tronque a 100 par obj dump")
+            result["notes"].append("NewVariables truncated to 100 by obj dump")
 
         # --- graphs ---
         kinds = (("UbergraphPages", "ubergraph"), ("FunctionGraphs", "function"), ("MacroGraphs", "macro"),
@@ -687,11 +687,11 @@ def devkit_read_blueprint(path: str, graph: str = "", format: str = "pseudo", in
             vals = bp.get(key, [])
             names = [_ref_path(v).split(":")[-1] for v in (vals if isinstance(vals, list) else [vals]) if _ref_path(v)]
             if names:
-                result["notes"].append("%s (sous-graphs listes, contenus dans l'ubergraph) : %s" % (key, ", ".join(names)))
+                result["notes"].append("%s (sub-graphs listed, contained in the ubergraph): %s" % (key, ", ".join(names)))
         if graph:
             wanted = [(k, gp) for k, gp in wanted if gp.split(":")[-1] == graph]
             if not wanted:
-                raise ReadError("graph '%s' introuvable ; graphs : %s" % (graph, ", ".join(gp.split(":")[-1] for _, gp in wanted)))
+                raise ReadError("graph '%s' not found; graphs: %s" % (graph, ", ".join(gp.split(":")[-1] for _, gp in wanted)))
         for kind, gp in wanted:
             f = _export(gp, "graphs/" + _safe_name(asset))
             g = t3d_graph.Graph(t3d_graph.parse(f))
@@ -705,7 +705,7 @@ def devkit_read_blueprint(path: str, graph: str = "", format: str = "pseudo", in
                 entry["nodes"] = t3d_graph.graph_to_dict(g)["nodes"]
             result["graphs"].append(entry)
 
-        # --- composants (SCS) ---
+        # --- components (SCS) ---
         scs = _ref_path(bp.get("SimpleConstructionScript", ""))
         if include_components and scs:
             f = _export(scs, "scs")
@@ -735,7 +735,7 @@ def devkit_read_blueprint(path: str, graph: str = "", format: str = "pseudo", in
                         n["template_props"] = {"_error": str(e)}
             result["components"] = list(nodes.values())
 
-        # --- surcharges CDO vs parent ---
+        # --- CDO overrides vs parent ---
         if include_cdo:
             cdo = "%s.Default__%s_C" % (pkg, name)
             pcdo = _parent_cdo(parent_class)
@@ -751,9 +751,9 @@ def devkit_read_blueprint(path: str, graph: str = "", format: str = "pseudo", in
                     result["cdo_overrides"] = {"cdo": cdo, "props": t3d_graph.obj_to_dict(cobj)["props"], "sources": cinfo}
             except ReadError as e:
                 result["cdo_overrides"] = {"_error": str(e)}
-            result["notes"].append("cdo_overrides = diff enfant/parent sur T3D (tableaux complets) fusionne avec obj dump "
-                                   "complet relu dans l'Output Log (toutes les proprietes) ; only_parent = valeurs presentes "
-                                   "chez le parent seulement (souvent heritees non re-exportees, a lire avec prudence)")
+            result["notes"].append("cdo_overrides = child/parent diff on T3D (full arrays) merged with the full obj dump "
+                                   "read back from the Output Log (all properties); only_parent = values present "
+                                   "on the parent only (often inherited and not re-exported, read with care)")
 
         result["summary"] = {"variables": len(result["variables"]),
                              "graphs": {g["name"]: g["node_count"] for g in result["graphs"]},
@@ -943,7 +943,7 @@ def devkit_native_spy(action: str = "read", target: str = "", exclude: str = "",
     functions is never changed. Use it when a game mechanic resists (which function picks the target, who deals this damage,
     why this move is refused): the user does the action in PIE, then you read what ran. Complements devkit_spy (Blueprints).
     FIRST TIME: build the function table once with `python tools/editor_syms.py build` (reads the DevKit's own
-    UE4Editor-ShooterGame.pdb, writes cache/syms_editor.tsv, takes a few minutes). DevKit path: ARK_DEVKIT_ROOT or the
+    UE4Editor-ShooterGame.pdb, writes cache/syms_editor.tsv, takes a few seconds). DevKit path: ARK_DEVKIT_ROOT or the
     running editor.
     action='find'  (no DevKit needed): target = patterns separated by ; on Class::Function, wildcards * and ? (e.g.
       'APrimalDinoCharacter::*Target*', 'AShooterWeapon::StartFire'). No wildcard = exact name or end of name. Returns signatures.
@@ -987,11 +987,11 @@ def devkit_native_spy(action: str = "read", target: str = "", exclude: str = "",
 
 @mcp.tool()
 def devkit_raw(request_json: str) -> str:
-    """Envoie une requete JSON brute a la DLL (debug), ex. '{"cmd":"ping"}'. L'id est ajoute automatiquement s'il manque."""
+    """Sends a raw JSON request to the DLL (debug), e.g. '{"cmd":"ping"}'. The id is added automatically if missing."""
     try:
         payload = json.loads(request_json)
     except json.JSONDecodeError as e:
-        return json.dumps({"ok": False, "error": f"JSON invalide : {e}"})
+        return json.dumps({"ok": False, "error": f"invalid JSON: {e}"})
     return _send(payload, timeout=300.0)
 
 

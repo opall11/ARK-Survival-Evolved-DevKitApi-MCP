@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-r"""t3d_write.py - genere le texte T3D "presse-papiers" d'un lot de noeuds Blueprint (format de FEdGraphUtilities::ExportNodesToText,
-UE 4.5.1 Wildcard : les pins sont des UObjects EdGraphPin imbriques dans le noeud), a coller par la commande DLL `paste_t3d`
+r"""t3d_write.py - generates the "clipboard" T3D text of a batch of Blueprint nodes (format of FEdGraphUtilities::ExportNodesToText,
+UE 4.5.1 Wildcard: pins are EdGraphPin UObjects nested in the node), to be pasted by the DLL command `paste_t3d`
 (FEdGraphUtilities::ImportNodesFromText + CreateNewGuid + PostPasteNode + ReconstructNode).
 
-Principe : on n'ecrit que les pins qu'on LIE ou auxquelles on donne une VALEUR PAR DEFAUT ; apres le paste, la DLL appelle
-ReconstructNode() sur chaque K2Node -> le moteur regenere la liste complete des pins depuis la UFunction / la variable / la struct
-(types exacts, pins cachees, valeurs par defaut natives) en conservant, par NOM de pin, nos liens et nos defauts
-(UK2Node::RewireOldPinsToNewPins / CopyPersistentDataFromOldPin). Les types de pin que nous ecrivons sont donc indicatifs.
+Principle: only the pins we LINK or give a DEFAULT VALUE are written; after the paste, the DLL calls
+ReconstructNode() on each K2Node -> the engine regenerates the full pin list from the UFunction / variable / struct
+(exact types, hidden pins, native default values) while keeping, by pin NAME, our links and our defaults
+(UK2Node::RewireOldPinsToNewPins / CopyPersistentDataFromOldPin). The pin types we write are therefore only indicative.
 
-Liens : LinkedTo(i)=EdGraphPin'"<Noeud>.<Pin>"' resolu depuis la portee du graph. Les references vers un noeud ABSENT du lot
-(ex. le K2Node_FunctionEntry cree par add_function) sont CASSEES par PostProcessPastedNodes -> les faire apres coup avec `link_pins`
-(ids "@<NomObjetDuNoeud>" dans la spec de write_graph, cf. devkit_mcp.py).
+Links: LinkedTo(i)=EdGraphPin'"<Node>.<Pin>"' resolved from the graph scope. References to a node MISSING from the batch
+(e.g. the K2Node_FunctionEntry created by add_function) are BROKEN by PostProcessPastedNodes -> make them afterwards with `link_pins`
+(ids "@<NodeObjectName>" in the write_graph spec, see devkit_mcp.py).
 
-Spec JSON (devkit_write_graph) :
+JSON spec (devkit_write_graph):
   {"nodes":[ {"id":"ev","type":"custom_event","name":"Ping","params":[["Count","int"]],"net":"server","reliable":true,"pos":[0,0]},
              {"id":"c","type":"call","class":"/Script/Engine.KismetSystemLibrary","function":"PrintString","static":true,
               "pins":[["InString","string","in"]],"defaults":{"InString":"hello"},"pos":[400,0]},
@@ -25,15 +25,15 @@ Spec JSON (devkit_write_graph) :
              {"id":"aa","type":"call_array","class":"/Script/Engine.KismetArrayLibrary","function":"Array_Add","static":true,
               "pins":[["TargetArray","struct:/Script/CoreUObject.Object:Vector[]&","in"],["NewItem","struct:/Script/CoreUObject.Object:Vector","in"]]} ],
    "links":[ ["ev","then","c","execute"], ["@K2Node_FunctionEntry_0","then","b","execute"] ] }
-Types de pin : "exec", "bool", "byte", "int", "float", "double", "string", "name", "text", "wildcard", "self",
+Pin types: "exec", "bool", "byte", "int", "float", "double", "string", "name", "text", "wildcard", "self",
   "object:/Script/Engine.Actor", "class:/Script/Engine.Actor", "struct:/Script/Engine.Actor:BPNetExecParams",
-  suffixe "[]" = tableau, suffixe "&" = reference (ex. "struct:/Script/Engine.Actor:BPNetExecParams&").
+  suffix "[]" = array, suffix "&" = reference (e.g. "struct:/Script/Engine.Actor:BPNetExecParams&").
 """
 import json
 import re
 import time
 
-NET_FLAGS = {  # FunctionFlags lus dans les T3D de S+ (FUNC_Net 0x40 | FUNC_NetReliable 0x80 | NetServer 0x200000 | NetClient 0x1000000 | NetMulticast 0x4000)
+NET_FLAGS = {  # FunctionFlags read from the S+ T3D files (FUNC_Net 0x40 | FUNC_NetReliable 0x80 | NetServer 0x200000 | NetClient 0x1000000 | NetMulticast 0x4000)
     ("server", True): 2097344, ("server", False): 2097216,
     ("client", True): 16777408, ("client", False): 16777280,
     ("multicast", True): 16576, ("multicast", False): 16448,
@@ -56,15 +56,15 @@ def parse_type(t: str) -> dict:
     elif ":" in t:
         cat, _, obj = t.partition(":")
         if cat not in ("object", "class", "struct", "interface"):
-            raise ValueError("type inconnu : " + t)
+            raise ValueError("unknown type: " + t)
         d.update(category=cat, sub_object=obj)
     elif t not in SIMPLE:
-        raise ValueError("type inconnu : " + t)
+        raise ValueError("unknown type: " + t)
     return d
 
 
 def _ref_kind(path: str) -> str:
-    """prefixe d'une reference T3D : Class'...' pour une classe native, BlueprintGeneratedClass pour un BP, ScriptStruct pour une struct"""
+    """prefix of a T3D reference: Class'...' for a native class, BlueprintGeneratedClass for a BP, ScriptStruct for a struct"""
     if path.endswith("_C"):
         return "BlueprintGeneratedClass"
     if "/Script/" in path and ":" in path.split("/")[-1]:
@@ -88,7 +88,7 @@ def pin_type_text(d: dict) -> str:
 
 
 def user_pin_line(name: str, d: dict) -> str:
-    """CustomProperties UserDefinedPin ... (format ExportCustomProperties de UK2Node_EditablePinBase, lu tel quel dans les T3D S+)"""
+    """CustomProperties UserDefinedPin ... (ExportCustomProperties format of UK2Node_EditablePinBase, read as is from the S+ T3D files)"""
     s = "CustomProperties UserDefinedPin Name=%s IsArray=%d IsReference=%d Category=%s " % (
         name, 1 if d.get("is_array") else 0, 1 if d.get("is_reference") else 0, d["category"])
     if d.get("sub_category"):
@@ -128,20 +128,20 @@ class Node:
 
 
 class GraphBuilder:
-    """Construit un lot de noeuds + liens, puis .t3d(). Les noms d'objets sont uniques (prefixe DK_<hex>) pour ne jamais
-    entrer en collision avec des noeuds deja presents dans le graph (le factory reutiliserait l'objet existant)."""
+    """Builds a batch of nodes + links, then .t3d(). Object names are unique (prefix DK_<hex>) so they never
+    collide with nodes already in the graph (the factory would reuse the existing object)."""
 
     def __init__(self, tag=None):
         self.tag = tag or ("%x" % (int(time.time() * 1000) & 0xFFFFFF))
         self.nodes, self._n, self._p = [], 0, 0
-        self.external_links = []   # [(node_id_or_@obj, pin, node_id_or_@obj, pin)] a faire par link_pins apres le paste
+        self.external_links = []   # [(node_id_or_@obj, pin, node_id_or_@obj, pin)] to be done by link_pins after the paste
 
-    # ---- fabrique -------------------------------------------------------------------------------------------------
+    # ---- factory --------------------------------------------------------------------------------------------------
     def _new(self, nid, cls, pos):
         self._n += 1
         n = Node(nid, cls, "DK%s_%s_%d" % (self.tag, cls.replace("K2Node_", ""), self._n), tuple(pos or (0, 0)))
         if self.get(nid):
-            raise ValueError("id de noeud en double : " + nid)
+            raise ValueError("duplicate node id: " + nid)
         self.nodes.append(n)
         return n
 
@@ -164,7 +164,7 @@ class GraphBuilder:
         return n
 
     def event(self, nid, cls, function, params=(), pos=(0, 0)):
-        """surcharge d'un event natif (ReceiveBeginPlay, BPDeactivated...) dans l'ubergraph ; params = pins de sortie utiles"""
+        """override of a native event (ReceiveBeginPlay, BPDeactivated...) in the ubergraph; params = useful output pins"""
         n = self._new(nid, "K2Node_Event", pos)
         n.add_pin("OutputDelegate", "delegate", "out")
         n.add_pin("then", "exec", "out")
@@ -174,10 +174,10 @@ class GraphBuilder:
         return n
 
     def call(self, nid, cls, function, pins=(), defaults=None, static=False, self_context=False, pure=False, pos=(0, 0), array=False, parent=False):
-        """appel de fonction. static=True : fonction de bibliotheque (self = CDO cache) ; self_context=True : methode de this ;
-        sinon methode d'un objet (pin 'self' = Target a lier). pins = [(name, type, 'in'|'out')] limitee a ce qu'on lie/defaut.
-        array=True : noeud K2Node_CallArrayFunction (KismetArrayLibrary.Array_Add/Get/Length/Resize... : la pin TargetArray est
-        typee par le tableau lie, format releve dans le T3D vanilla Buff_FestiveDinoColors 2026-09-11)."""
+        """function call. static=True: library function (self = hidden CDO); self_context=True: method of this;
+        otherwise method of an object (pin 'self' = Target to link). pins = [(name, type, 'in'|'out')] limited to what we link/default.
+        array=True: K2Node_CallArrayFunction node (KismetArrayLibrary.Array_Add/Get/Length/Resize...: the TargetArray pin is
+        typed by the linked array, format taken from the vanilla T3D Buff_FestiveDinoColors 2026-09-11)."""
         n = self._new(nid, "K2Node_CallParentFunction" if parent else ("K2Node_CallArrayFunction" if array else "K2Node_CallFunction"), pos)
         if not pure:
             n.add_pin("execute", "exec", "in")
@@ -203,8 +203,8 @@ class GraphBuilder:
         return n
 
     def _var_ref(self, n, name, cls):
-        """cls=None : variable de this (bSelfContext). cls='/Script/X.Y' : variable d'un AUTRE objet (pin 'self' = Target a lier),
-        format releve dans le T3D vanilla Buff_RageEffect.BPExcludeAoEActor (K2Node_VariableSet_3480, 2026-09-06) :
+        """cls=None: variable of this (bSelfContext). cls='/Script/X.Y': variable of ANOTHER object (pin 'self' = Target to link),
+        format taken from the vanilla T3D Buff_RageEffect.BPExcludeAoEActor (K2Node_VariableSet_3480, 2026-09-06):
         VariableReference=(MemberParentClass=Class'...',MemberName="...") + SelfContextInfo=NotSelfContext"""
         if cls:
             n.add_pin("self", "object:" + cls, "in", friendly="Target")
@@ -249,7 +249,7 @@ class GraphBuilder:
         return n
 
     def cast(self, nid, target, pos=(0, 0)):
-        """K2Node_DynamicCast ; pin de sortie = 'As' + nom court de la classe (ex. AsPlayerController, AsBuff_X_C)"""
+        """K2Node_DynamicCast; output pin = 'As' + short class name (e.g. AsPlayerController, AsBuff_X_C)"""
         n = self._new(nid, "K2Node_DynamicCast", pos)
         n.add_pin("execute", "exec", "in")
         n.add_pin("then", "exec", "out")
@@ -260,9 +260,9 @@ class GraphBuilder:
         return n
 
     def add_delegate(self, nid, cls, delegate, pos=(0, 0)):
-        """K2Node_AddDelegate = 'Bind Event to <delegate>' d'un objet (pin self = Target a lier, pin Delegate = OutputDelegate
-        d'un custom_event). Format releve dans le T3D de CCA_ChatSpawner (K2Node_AddDelegate_973, 2026-09-21) ; ReconstructNode
-        regenere les pins depuis DelegateReference."""
+        """K2Node_AddDelegate = 'Bind Event to <delegate>' of an object (pin self = Target to link, pin Delegate = OutputDelegate
+        of a custom_event). Format taken from the T3D of CCA_ChatSpawner (K2Node_AddDelegate_973, 2026-09-21); ReconstructNode
+        regenerates the pins from DelegateReference."""
         n = self._new(nid, "K2Node_AddDelegate", pos)
         n.add_pin("execute", "exec", "in")
         n.add_pin("then", "exec", "out")
@@ -272,9 +272,9 @@ class GraphBuilder:
         return n
 
     def macro_foreach(self, nid, elem, pos=(0, 0)):
-        """K2Node_MacroInstance StandardMacros:ForEachLoop sur un tableau (format releve dans CCA_ProcessMessage.t3d,
-        K2Node_MacroInstance_5160). elem = type d'element : '/Script/X.Y' (objet, forme historique) ou un type t3d_write
-        ('string', 'object:/Script/X.Y', 'struct:...'). Pins : Exec, Array, LoopBody, 'Array Element', 'Array Index', Completed."""
+        """K2Node_MacroInstance StandardMacros:ForEachLoop over an array (format taken from CCA_ProcessMessage.t3d,
+        K2Node_MacroInstance_5160). elem = element type: '/Script/X.Y' (object, legacy form) or a t3d_write type
+        ('string', 'object:/Script/X.Y', 'struct:...'). Pins: Exec, Array, LoopBody, 'Array Element', 'Array Index', Completed."""
         et = elem if (":" in elem or elem in SIMPLE) else "object:" + elem
         d = parse_type(et)
         n = self._new(nid, "K2Node_MacroInstance", pos)
@@ -290,12 +290,12 @@ class GraphBuilder:
         return n
 
     def class_cast(self, nid, target, pos=(0, 0)):
-        """K2Node_ClassDynamicCast : Class generique -> TSubclassOf<target> (pin 'Object' in, 'As<Nom>' out, exec/then/CastFailed)"""
+        """K2Node_ClassDynamicCast: generic Class -> TSubclassOf<target> (pin 'Object' in, 'As<Name>' out, exec/then/CastFailed)"""
         n = self._new(nid, "K2Node_ClassDynamicCast", pos)
         n.add_pin("execute", "exec", "in")
         n.add_pin("then", "exec", "out")
         n.add_pin("CastFailed", "exec", "out")
-        n.add_pin("Class", "class:/Script/CoreUObject.Object", "in")   # pin d'entree = "Class" (releve 2026-09-21)
+        n.add_pin("Class", "class:/Script/CoreUObject.Object", "in")   # input pin = "Class" (seen 2026-09-21)
         n.add_pin("As" + target.split(".")[-1], "class:" + target, "out")
         n.props.append("TargetType=%s'%s'" % (_ref_kind(target), target))
         return n
@@ -316,21 +316,21 @@ class GraphBuilder:
         n.props.append("StructType=%s'%s'" % (_ref_kind(struct), struct))
         return n
 
-    # ---- liens ---------------------------------------------------------------------------------------------------
+    # ---- links ----------------------------------------------------------------------------------------------------
     def link(self, a, apin, b, bpin):
-        """a/b = id de noeud du lot, ou '@<NomObjet>' pour un noeud DEJA dans le graph (fait apres le paste par link_pins)"""
+        """a/b = node id of the batch, or '@<ObjectName>' for a node ALREADY in the graph (done after the paste by link_pins)"""
         if str(a).startswith("@") or str(b).startswith("@"):
             self.external_links.append((a, apin, b, bpin))
             return
         na, nb = self.get(a), self.get(b)
         if not na or not nb:
-            raise ValueError("lien vers un noeud inconnu : %s -> %s" % (a, b))
+            raise ValueError("link to an unknown node: %s -> %s" % (a, b))
         pa = na.pin(apin) or na.add_pin(apin, "wildcard", "out")
         pb = nb.pin(bpin) or nb.add_pin(bpin, "wildcard", "in")
         pa.links.append((nb, pb))
         pb.links.append((na, pa))
 
-    # ---- sortie ----------------------------------------------------------------------------------------------------
+    # ---- output -----------------------------------------------------------------------------------------------------
     def _assign_pin_names(self):
         for n in self.nodes:
             for p in n.pins:
@@ -342,7 +342,7 @@ class GraphBuilder:
         self._assign_pin_names()
         out = []
         for n in self.nodes:
-            # Archetype= : sans lui le factory cherche l'objet "None" et journalise "Failed to find object 'Object None.'" (inoffensif)
+            # Archetype=: without it the factory looks for the object "None" and logs "Failed to find object 'Object None.'" (harmless)
             out.append('Begin Object Class=%s Name="%s" Archetype=%s\'/Script/BlueprintGraph.Default__%s\'' % (n.cls, n.obj_name, n.cls, n.cls))
             for p in n.pins:
                 out.append('   Begin Object Class=EdGraphPin Name="%s"' % p.obj_name)
@@ -379,7 +379,7 @@ class GraphBuilder:
     def obj_names(self) -> dict:
         return {n.id: n.obj_name for n in self.nodes}
 
-    # ---- depuis une spec JSON ------------------------------------------------------------------------------------
+    # ---- from a JSON spec -------------------------------------------------------------------------------------
     @classmethod
     def from_spec(cls, spec):
         if isinstance(spec, str):
@@ -417,12 +417,12 @@ class GraphBuilder:
             elif t == "break_struct":
                 g.break_struct(nid, nd["struct"], nd.get("fields", ()), pos)
             else:
-                raise ValueError("type de noeud inconnu : " + t)
+                raise ValueError("unknown node type: " + t)
             n = g.get(nid)
             for k, v in (nd.get("defaults") or {}).items():
                 p = n.pin(k) or n.add_pin(k, "wildcard", "in")
                 p.default = v
-            for k, v in (nd.get("default_objects") or {}).items():   # pin objet/classe : chemin complet (ex. classe BP '.../X.X_C')
+            for k, v in (nd.get("default_objects") or {}).items():   # object/class pin: full path (e.g. BP class '.../X.X_C')
                 p = n.pin(k) or n.add_pin(k, "wildcard", "in")
                 p.default_object = v
         for l in spec.get("links", []):
@@ -439,4 +439,4 @@ if __name__ == "__main__":
         "links": [["ev", "then", "c", "execute"]]}
     g = GraphBuilder.from_spec(spec)
     sys.stdout.write(g.t3d())
-    sys.stderr.write("externes : %r\n" % g.external_links)
+    sys.stderr.write("external: %r\n" % g.external_links)

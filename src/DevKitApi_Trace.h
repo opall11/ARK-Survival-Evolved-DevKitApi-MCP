@@ -1,60 +1,60 @@
-// DevKitApi_Trace.h - "traceur" (2026-12-05) : suit un graph Blueprint NOEUD PAR NOEUD pendant un PIE.
-// L'espion (DevKitApi_Spy.h) dit QUELLES fonctions Blueprint tournent ; le traceur dit, DANS le graph, quels noeuds sont
-// executes, dans quel ordre, sur quel objet (server / client), combien de fois, et sur quel noeud chaque execution S'ARRETE.
-// Aucun octet de code du moteur n'est modifie : on echange 3 ou 4 POINTEURS de donnees dans la table GNatives (la table de
-// repartition des opcodes de la machine virtuelle Blueprint), remis en place par trace_stop et par ShutdownModule.
+// DevKitApi_Trace.h - "tracer" (2026-12-05): follows a Blueprint graph NODE BY NODE during a PIE.
+// The spy (DevKitApi_Spy.h) tells WHICH Blueprint functions run; the tracer tells, INSIDE the graph, which nodes are
+// executed, in what order, on which object (server / client), how many times, and on which node each execution STOPS.
+// Not a single byte of engine code is modified: we swap 3 or 4 data POINTERS in the GNatives table (the opcode
+// dispatch table of the Blueprint virtual machine), restored by trace_stop and by ShutdownModule.
 //   {"cmd":"trace_start","target":"/Game/Mods/MyMod/;/Game/...","exclude":"FnA;FnB","quiet":"ReceiveTick;BlueprintUpdateAnimation",
 //    "entries":true,"wires":true,"max_functions":4096}
 //   {"cmd":"trace_read","executions":30,"top":40,"recent":60,"contains":"Buff","world":"server","stubs":false,"path_max":60,"reset":false}
 //   {"cmd":"trace_stop"}
-// - target : un ou plusieurs debuts de chemin sous /Game/ (separes par ;). Toutes les fonctions Blueprint CHARGEES dont le chemin
-//   commence ainsi et qui ont du bytecode sont suivies (classes SKEL_/REINST_/TRASHCLASS ignorees). exclude = noms de fonctions.
-// - quiet : fonctions dont les executions sont COMPTEES (compteurs par noeud) mais absentes de la chronologie et de la liste des
-//   executions - et avec elles tout ce qu'elles appellent en script (ReceiveTick -> ExecuteUbergraph -> ...). Defaut : Tick + anim.
-// - entries=false : ne touche pas a l'opcode 0x4C (les executions sont alors decoupees moins finement). wires=false : pas de 0x5A.
-// - trace_read : "executions" (les dernieres : objet, monde, fonction, appelant, chemin de noeuds, DERNIER noeud atteint, broche de
-//   sortie prise), "nodes" (compteur par noeud + last_of = nombre d'executions qui se sont arretees la), "calls" (entrees par
-//   fonction), "timeline" (derniers evenements bruts). Lisible apres trace_stop et apres la fin du PIE (les noms d'objets sont notes).
+// - target: one or more path prefixes under /Game/ (separated by ;). Every LOADED Blueprint function whose path
+//   starts that way and has bytecode is traced (SKEL_/REINST_/TRASHCLASS classes ignored). exclude = function names.
+// - quiet: functions whose executions are COUNTED (per-node counters) but left out of the timeline and of the list of
+//   executions - along with everything they call in script (ReceiveTick -> ExecuteUbergraph -> ...). Default: Tick + anim.
+// - entries=false: leaves opcode 0x4C alone (executions are then split less finely). wires=false: no 0x5A.
+// - trace_read: "executions" (the latest ones: object, world, function, caller, node path, LAST node reached, output
+//   pin taken), "nodes" (per-node counter + last_of = number of executions that stopped there), "calls" (entries per
+//   function), "timeline" (latest raw events). Readable after trace_stop and after the end of the PIE (object names are recorded).
 //
-// PREUVES (desassemblage capstone des DLL du DevKit, lecture seule, 2026-12-05 ; detail dans RAPPORT.md) :
-//  a) Opcodes de trace. UE4Editor-CoreUObject.dll : GNatives = export de DONNEES `?GNatives@@3PAP8UObject@@EAAXAEAUFFrame@@QEAX@ZA`
-//     (0x2EC8E0, section .data inscriptible), 256 cases de 8 o (GRegisterNative 0x1379F0 : `mov [rsi+rbx*8], rax`).
-//     Initialiseurs statiques : execTracepoint (0x17C800) range en 0x2ECBD0 = GNatives+0x5E*8 ; execWireTracepoint (0x17CAC0) en
-//     +0x5A*8 ; execBreakpoint (0x17A000) en +0x50*8 ; execPushExecutionFlow (0x17BBE0) en +0x4C*8. Ces valeurs sont de toute
-//     facon REVERIFIEES a chaque trace_start : la case doit contenir l'adresse de l'export attendu, sinon rien n'est pose.
-//     UE4Editor-KismetCompiler.dll 0x80DC0 (emission d'une instruction, switch sur Statement.Type) : type 0x0C ->
-//     RegisterNodeToCodeAssociation(noeud, fonction, offset = ScriptBuffer.Num() AVANT l'opcode) puis ecrit 0x5E ; type 0x12 ->
-//     RegisterPinToCodeAssociation + le meme enregistrement de noeud, puis ecrit 0x5A (`mov eax,5Ah ; mov edx,5Eh ; cmp [r9],0Ch ; cmove`).
-//     Bytecode NON CUIT mesure sur des mods de test : 4911 x 0x5E + 6103 x 0x5A dans 463 fonctions sur 999 ;
-//     un Blueprint cuit n'en contient aucun.
-//  b) Ce que font les fonctions d'origine : `if (GIsEditor) FBlueprintCoreDelegates::ThrowScriptException(this, Stack, Info)`
-//     (Info.EventType = 1 Tracepoint, 2 WireTracepoint, 0 Breakpoint) -> diffusion du delegue OnScriptException (0x2EAA50) ->
-//     FKismetDebugUtilities::OnScriptException (UnrealEd 0x9A0AE0). Nos relais notent PUIS appellent l'origine : le debogueur de
-//     l'editeur marche comme avant. Convention d'appel (FFrame::Step 0x173720) : rcx = objet, rdx = FFrame*, r8 = Result.
-//  c) FFrame : Node +0x10, Object +0x18, Code +0x20 (Step / ProcessInternal 0x153D20), FlowStack +0x40 (execPushExecutionFlow),
-//     PreviousFrame +0x70 (FFrame::GetStackTrace 0x13D930 : `mov r8,[r8+70h]` en boucle). UStruct::Script (TArray) : Data +0x58
-//     (OnScriptException 0x9A1416 : `sub edi,[rax+58h] ; dec edi`), Num +0x60 (FindSourceNodeFromCodeLocation 0xFCBA0).
-//     Offset d'un evenement = Code - Script.Data - 1 : EXACTEMENT la formule de l'editeur, et l'offset que le compilateur enregistre.
-//     Garde-fou a l'execution : chaque evenement doit tomber dans [0, Script.Num) ET sur l'octet de son opcode (Script[offset] ==
-//     0x5E / 0x5A / 0x50 / 0x4C) ; sinon il est jete et compte dans dropped.bad_offset. bad_offset = 0 au 1er PIE = offsets confirmes.
-//  d) Offset -> noeud du graph (a la lecture seulement, fil principal) : UE4Editor-Engine.dll
+// PROOFS (capstone disassembly of the DevKit DLLs, read-only, 2026-12-05):
+//  a) Trace opcodes. UE4Editor-CoreUObject.dll: GNatives = DATA export `?GNatives@@3PAP8UObject@@EAAXAEAUFFrame@@QEAX@ZA`
+//     (0x2EC8E0, writable .data section), 256 slots of 8 bytes (GRegisterNative 0x1379F0: `mov [rsi+rbx*8], rax`).
+//     Static initializers: execTracepoint (0x17C800) stored at 0x2ECBD0 = GNatives+0x5E*8; execWireTracepoint (0x17CAC0) at
+//     +0x5A*8; execBreakpoint (0x17A000) at +0x50*8; execPushExecutionFlow (0x17BBE0) at +0x4C*8. These values are
+//     RE-CHECKED anyway at every trace_start: the slot must hold the address of the expected export, otherwise nothing is installed.
+//     UE4Editor-KismetCompiler.dll 0x80DC0 (emission of one statement, switch on Statement.Type): type 0x0C ->
+//     RegisterNodeToCodeAssociation(node, function, offset = ScriptBuffer.Num() BEFORE the opcode) then writes 0x5E; type 0x12 ->
+//     RegisterPinToCodeAssociation + the same node registration, then writes 0x5A (`mov eax,5Ah ; mov edx,5Eh ; cmp [r9],0Ch ; cmove`).
+//     UNCOOKED bytecode measured on test mods: 4911 x 0x5E + 6103 x 0x5A in 463 functions out of 999;
+//     a cooked Blueprint contains none.
+//  b) What the original functions do: `if (GIsEditor) FBlueprintCoreDelegates::ThrowScriptException(this, Stack, Info)`
+//     (Info.EventType = 1 Tracepoint, 2 WireTracepoint, 0 Breakpoint) -> broadcast of the OnScriptException delegate (0x2EAA50) ->
+//     FKismetDebugUtilities::OnScriptException (UnrealEd 0x9A0AE0). Our relays record THEN call the original: the editor's
+//     debugger works as before. Calling convention (FFrame::Step 0x173720): rcx = object, rdx = FFrame*, r8 = Result.
+//  c) FFrame: Node +0x10, Object +0x18, Code +0x20 (Step / ProcessInternal 0x153D20), FlowStack +0x40 (execPushExecutionFlow),
+//     PreviousFrame +0x70 (FFrame::GetStackTrace 0x13D930: `mov r8,[r8+70h]` in a loop). UStruct::Script (TArray): Data +0x58
+//     (OnScriptException 0x9A1416: `sub edi,[rax+58h] ; dec edi`), Num +0x60 (FindSourceNodeFromCodeLocation 0xFCBA0).
+//     Offset of an event = Code - Script.Data - 1: EXACTLY the editor's formula, and the offset the compiler records.
+//     Runtime safeguard: every event must fall within [0, Script.Num) AND on the byte of its opcode (Script[offset] ==
+//     0x5E / 0x5A / 0x50 / 0x4C); otherwise it is dropped and counted in dropped.bad_offset. bad_offset = 0 on the 1st PIE = offsets confirmed.
+//  d) Offset -> graph node (at read time only, main thread): UE4Editor-Engine.dll
 //     `?GetDebugData@UBlueprintGeneratedClass@@QEAAAEAUFBlueprintDebugData@@XZ` (0x101AE0 : lea rax,[rcx+200h]),
 //     `?FindSourceNodeFromCodeLocation@FBlueprintDebugData@@QEBAPEAVUEdGraphNode@@PEAVUFunction@@H_N@Z` (0xFC8E0),
 //     `?FindExecPinFromCodeLocation@FBlueprintDebugData@@QEBAPEAVUEdGraphPin@@PEAVUFunction@@H@Z` (0xF8D60),
 //     `?FindMacroSourceNodeFromCodeLocation@FBlueprintDebugData@@QEBAPEAVUEdGraphNode@@PEAVUFunction@@H@Z` (0xFBE90),
-//     `?IsValid@FBlueprintDebugData@@QEBA_NXZ` (0x10F990). C'est le chemin de FKismetDebugUtilities::FindSourceNodeForCodeLocation
-//     (UnrealEd 0x984190), avec la classe proprietaire de la fonction. La table est remplie par la COMPILATION (pas enregistree
-//     dans l'asset) : compilation au chargement = FBlueprintEditorUtils::ShouldRegenerateBlueprint (UnrealEd 0x9B7190).
-//  e) Cout. Chaque relais est appele pour CHAQUE noeud de CHAQUE Blueprint de l'editeur : chemin court = un compteur atomique,
-//     lecture de FFrame::Node, une recherche sans verrou dans une table de hachage statique (les fonctions suivies), puis
-//     l'origine. Pour une fonction suivie : un verrou SRW tres court, des tableaux fixes, AUCUNE allocation et AUCUNE fonction
-//     du moteur. Tout ce qui lit la memoire du moteur est fait HORS verrou et sous __try : une faute coupe le traceur
-//     (faults > 0) au lieu de faire tomber l'editeur.
+//     `?IsValid@FBlueprintDebugData@@QEBA_NXZ` (0x10F990). This is the path of FKismetDebugUtilities::FindSourceNodeForCodeLocation
+//     (UnrealEd 0x984190), with the owning class of the function. The table is filled by COMPILATION (not saved
+//     in the asset): compilation on load = FBlueprintEditorUtils::ShouldRegenerateBlueprint (UnrealEd 0x9B7190).
+//  e) Cost. Every relay is called for EVERY node of EVERY Blueprint in the editor: short path = one atomic counter,
+//     a read of FFrame::Node, a lock-free lookup in a static hash table (the traced functions), then
+//     the original. For a traced function: a very short SRW lock, fixed arrays, NO allocation and NO engine
+//     function. Everything that reads engine memory is done OUTSIDE the lock and under __try: a fault switches the tracer off
+//     (faults > 0) instead of bringing the editor down.
 //
-// LIMITES : seulement le bytecode fabrique par CE DevKit (pas un mod cuit) ; un stub d'event (ReceiveBeginPlay...) n'a pas de
-// noeud : on voit son entree, les noeuds sont dans ExecuteUbergraph_* ; le graph d'animation d'un AnimBlueprint n'est pas du
-// bytecode (seul son graph d'events est suivi) ; les fonctions chargees ou recompilees APRES trace_start ne sont pas suivies
-// (relancer trace_start) ; un noeud pur (sans fil d'execution) n'a pas d'opcode de trace.
+// LIMITS: only bytecode produced by THIS DevKit (not a cooked mod); an event stub (ReceiveBeginPlay...) has no
+// node: its entry is seen, the nodes are in ExecuteUbergraph_*; the anim graph of an AnimBlueprint is not
+// bytecode (only its event graph is traced); functions loaded or recompiled AFTER trace_start are not traced
+// (run trace_start again); a pure node (no exec wire) has no trace opcode.
 #pragma once
 #include <windows.h>
 #include <cstdint>
@@ -68,7 +68,7 @@
 #include <unordered_map>
 
 namespace bptrace {
-    // ---- offsets prouves (voir l'en-tete)
+    // ---- proven offsets (see the header)
     constexpr size_t kFrameNode = 0x10, kFrameObject = 0x18, kFrameCode = 0x20, kFramePrev = 0x70;
     constexpr size_t kScriptData = 0x58, kScriptNum = 0x60;
     constexpr size_t kObjIndex = 0x0C, kObjClass = 0x10, kObjName = 0x18, kObjOuter = 0x28;
@@ -77,9 +77,9 @@ namespace bptrace {
     static const uint8_t     kOpcode[K_COUNT]   = { 0x5E, 0x5A, 0x50, 0x4C };   // EX_Tracepoint, EX_WireTracepoint, EX_Breakpoint, EX_PushExecutionFlow
     static const char* const kKindName[K_COUNT] = { "node", "wire", "breakpoint", "entry" };
 
-    constexpr uint32_t kSetSize = 16384, kSetMask = kSetSize - 1;   // prefiltre : 2 cases par fonction au pire
+    constexpr uint32_t kSetSize = 16384, kSetMask = kSetSize - 1;   // prefilter: 2 slots per function at worst
     constexpr uint32_t kMaxFunctions = 8192;
-    constexpr uint32_t kRingSize = 65536;                           // chronologie (evenements)
+    constexpr uint32_t kRingSize = 65536;                           // timeline (events)
     constexpr uint32_t kExecRing = 8192;                            // executions
     constexpr uint32_t kNodeSlots = 32768, kNodeMax = kNodeSlots / 4 * 3;
     constexpr uint32_t kObjSlots = 8192, kObjMax = kObjSlots / 4 * 3;
@@ -97,23 +97,23 @@ namespace bptrace {
         int64_t t0, t1; void* callerFn;
         uint8_t lastKind, depth, entry, closed;
     };
-    struct NodeRec { uint64_t key, hits; uint32_t ends, order; uint8_t kind; };   // key = (fn + 1) << 32 | offset ; 0 = case libre
-    struct ObjRec  { void* obj; int32_t index; FNameRaw name, cls, pkg; };        // obj == nullptr = case libre
+    struct NodeRec { uint64_t key, hits; uint32_t ends, order; uint8_t kind; };   // key = (fn + 1) << 32 | offset ; 0 = free slot
+    struct ObjRec  { void* obj; int32_t index; FNameRaw name, cls, pkg; };        // obj == nullptr = free slot
     struct Open    { void* frame; int32_t fn, execIdx, obj, lastNodeSlot; uint32_t id; uint8_t quiet; };
     struct Thr     { DWORD tid; int depth; Open st[kMaxDepth]; };
 
-    // Etat du chemin chaud : stockage statique, initialise a zero au chargement de la DLL (pas de constructeur, pas de garde).
+    // Hot path state: static storage, zero-initialized when the DLL loads (no constructor, no guard).
     struct Hot {
         SRWLOCK lock;                                   // zero = SRWLOCK_INIT
         std::atomic<bool> active;
-        std::atomic<uint64_t> seen[K_COUNT];            // tous les appels de relais (tous les Blueprints de l'editeur)
+        std::atomic<uint64_t> seen[K_COUNT];            // all relay calls (all Blueprints of the editor)
         std::atomic<uint64_t> faults;
-        std::atomic<void*> set[kSetSize];               // prefiltre sans verrou : les UFunction* suivies
-        int32_t  setFn[kSetSize];                       // case -> indice de fonction (lu sous verrou)
+        std::atomic<void*> set[kSetSize];               // lock-free prefilter: the traced UFunction*
+        int32_t  setFn[kSetSize];                       // slot -> function index (read under lock)
         uint32_t fnCalls[kMaxFunctions];
         uint8_t  fnQuiet[kMaxFunctions];
-        Exec_t   orig[K_COUNT];                         // fonctions d'origine ; jamais remises a zero (un relais en retard les trouve)
-        Ev* ring; ExecRec* execs; NodeRec* nodes; ObjRec* objs;   // un seul VirtualAlloc, jamais libere
+        Exec_t   orig[K_COUNT];                         // original functions; never reset to zero (a late relay still finds them)
+        Ev* ring; ExecRec* execs; NodeRec* nodes; ObjRec* objs;   // a single VirtualAlloc, never freed
         uint32_t fnCount, gen, nextExecId, nodeCount, objCount;
         bool     entryHooked;
         uint64_t ringTotal, execTotal, recorded, quietEvents;
@@ -148,7 +148,7 @@ namespace bptrace {
         return -1;
     }
 
-    // Tout ce qui est lu dans la memoire du moteur pour UN evenement (lu hors verrou).
+    // Everything read from engine memory for ONE event (read outside the lock).
     struct Pre {
         void* stack; void* obj; void* prev; void* callerFn;
         int64_t t; uint32_t off; int32_t objIndex, callerIndex; DWORD tid; FNameRaw objName; uint8_t kind, bad;
@@ -205,13 +205,13 @@ namespace bptrace {
     static void CloseTopLocked(Thr* th)
     {
         Open& o = th->st[--th->depth];
-        if (o.lastNodeSlot >= 0) ++g.nodes[o.lastNodeSlot].ends;              // l'execution s'est arretee sur ce noeud
+        if (o.lastNodeSlot >= 0) ++g.nodes[o.lastNodeSlot].ends;              // the execution stopped on this node
         if (o.execIdx >= 0) { ExecRec& e = g.execs[o.execIdx]; if (e.id == o.id) e.closed = 1; }
     }
     static Open* PushLocked(Thr* th, const Pre& p, int fi)
     {
         if (th->depth >= kMaxDepth) { while (th->depth > 0) CloseTopLocked(th); ++g.stackOverflow; }
-        // Muette si la fonction l'est, ou si elle est appelee en script (PreviousFrame) par une execution muette.
+        // Quiet if the function is, or if it is called in script (PreviousFrame) by a quiet execution.
         bool quiet = g.fnQuiet[fi] != 0;
         if (!quiet && p.prev && th->depth > 0 && th->st[th->depth - 1].frame == p.prev && th->st[th->depth - 1].quiet) quiet = true;
         Open& o = th->st[th->depth++];
@@ -250,8 +250,8 @@ namespace bptrace {
         ++g.ringTotal;
     }
 
-    // Sous verrou. true = evenement entierement traite ; false = objet jamais vu : l'appelant lit ses noms HORS verrou puis
-    // appelle FinishLocked.
+    // Under lock. true = event fully handled; false = object never seen: the caller reads its names OUTSIDE the lock then
+    // calls FinishLocked.
     static bool CommitLocked(const Pre& p, const void* fn, Pending& pd)
     {
         if (!g.active.load(std::memory_order_relaxed)) return true;
@@ -263,15 +263,15 @@ namespace bptrace {
         if (p.kind == K_ENTRY) ++g.fnCalls[fi];
         else nodeSlot = NodeSlotLocked(fi, p.off, p.kind);
 
-        // Pile fantome du fil : a quelle execution appartient cet evenement ?
+        // Shadow stack of the thread: which execution does this event belong to?
         Thr* th = ThreadSlotLocked(p.tid);
         Open* cur = nullptr;
         if (th) {
-            // Une frame d'adresse plus basse est plus profonde dans la pile native : si on execute de nouveau ici, elle est finie.
+            // A frame at a lower address is deeper in the native stack: if we are executing here again, it has finished.
             while (th->depth > 0 && (uintptr_t)th->st[th->depth - 1].frame < (uintptr_t)p.stack) CloseTopLocked(th);
             if (th->depth > 0 && th->st[th->depth - 1].frame == p.stack) {
                 Open& top = th->st[th->depth - 1];
-                // Meme adresse de frame : nouvelle execution si c'est une entree (opcode 0x4C a l'offset 0) ou une autre fonction.
+                // Same frame address: new execution if this is an entry (opcode 0x4C at offset 0) or another function.
                 if (p.kind == K_ENTRY || top.fn != fi) CloseTopLocked(th); else cur = &top;
             }
             if (!cur) cur = PushLocked(th, p, fi);
@@ -293,7 +293,7 @@ namespace bptrace {
     }
     static void FinishLocked(const Pre& p, const Pending& pd, const FNameRaw& cls, const FNameRaw& pkg)
     {
-        if (!g.active.load(std::memory_order_relaxed) || g.gen != pd.gen) return;     // session changee entre-temps
+        if (!g.active.load(std::memory_order_relaxed) || g.gen != pd.gen) return;     // session changed in the meantime
         int oi = ObjFindLocked(p);
         if (oi == kObjMissing) oi = ObjInsertLocked(p, cls, pkg);
         Thr* th = pd.th; Open* cur = nullptr;
@@ -302,25 +302,25 @@ namespace bptrace {
         WriteLocked(p, pd.fi, cur ? th : nullptr, cur, oi);
     }
 
-    // Un evenement d'une fonction suivie. Fil qui execute le Blueprint (le fil de jeu en pratique).
+    // An event of a traced function. Thread running the Blueprint (the game thread in practice).
     static __declspec(noinline) void Record(void* stack, void* fn, uint8_t kind)
     {
-        // A) lectures dans la memoire du moteur, SANS verrou (une faute ici ne laisse rien de pris).
+        // A) reads from engine memory, WITHOUT lock (a fault here leaves nothing held).
         const uint8_t* code   = *(const uint8_t* const*)((const char*)stack + kFrameCode);
         const uint8_t* script = *(const uint8_t* const*)((const char*)fn + kScriptData);
         const int32_t  num    = *(const int32_t*)((const char*)fn + kScriptNum);
-        const intptr_t d      = code - script - 1;                 // l'opcode vient d'etre lu : Code pointe juste apres
-        if (kind == K_ENTRY && d != 0) return;                     // EX_PushExecutionFlow ailleurs qu'en tete (Sequence, boucle...)
+        const intptr_t d      = code - script - 1;                 // the opcode has just been read: Code points right after it
+        if (kind == K_ENTRY && d != 0) return;                     // EX_PushExecutionFlow somewhere other than the start (Sequence, loop...)
         Pre p;
-        // Garde-fou des offsets prouves : l'opcode qui vient d'etre reparti EST l'octet Script[offset] (FFrame::Step : Code++
-        // puis GNatives[op]). Sinon l'evenement est jete et compte dans dropped.bad_offset (doit rester a 0).
+        // Safeguard for the proven offsets: the opcode just dispatched IS the byte Script[offset] (FFrame::Step: Code++
+        // then GNatives[op]). Otherwise the event is dropped and counted in dropped.bad_offset (must stay at 0).
         p.stack = stack; p.kind = kind; p.off = (uint32_t)d;
         p.bad = (d < 0 || d >= (intptr_t)num || script[d] != kOpcode[kind]) ? 1 : 0;
         p.obj = *(void**)((char*)stack + kFrameObject);
         p.objIndex = -1; p.objName = FNameRaw{ 0, 0, 0 };
         if (p.obj) { p.objIndex = *(int32_t*)((char*)p.obj + kObjIndex); p.objName = *(FNameRaw*)((char*)p.obj + kObjName); }
         p.prev = nullptr; p.callerFn = nullptr; p.callerIndex = -1;
-        if (kind == K_ENTRY || !g.entryHooked) {                   // l'appelant ne sert qu'au debut d'une execution
+        if (kind == K_ENTRY || !g.entryHooked) {                   // the caller is only needed at the start of an execution
             p.prev = *(void**)((char*)stack + kFramePrev);
             if (p.prev) {
                 p.callerFn = *(void**)((char*)p.prev + kFrameNode);
@@ -330,14 +330,14 @@ namespace bptrace {
         LARGE_INTEGER now; QueryPerformanceCounter(&now); p.t = now.QuadPart;
         p.tid = GetCurrentThreadId();
 
-        // B) nos tableaux, sous verrou (rien du moteur n'est lu ni appele ici).
+        // B) our arrays, under lock (nothing from the engine is read or called here).
         Pending pd{};
         AcquireSRWLockExclusive(&g.lock);
         const bool done = CommitLocked(p, fn, pd);
         ReleaseSRWLockExclusive(&g.lock);
         if (done) return;
 
-        // C) objet vu pour la 1re fois : nom de sa classe et de son paquet (-> server / client), lus hors verrou.
+        // C) object seen for the 1st time: name of its class and of its package (-> server / client), read outside the lock.
         FNameRaw cls{ 0, 0, 0 }, pkg{ 0, 0, 0 };
         if (void* k = *(void**)((char*)p.obj + kObjClass)) cls = *(FNameRaw*)((char*)k + kObjName);
         void* o = p.obj;
@@ -348,7 +348,7 @@ namespace bptrace {
         ReleaseSRWLockExclusive(&g.lock);
     }
 
-    // Appele par les 4 relais, pour CHAQUE opcode de trace de CHAQUE Blueprint : doit rester minuscule.
+    // Called by the 4 relays, for EVERY trace opcode of EVERY Blueprint: must stay tiny.
     static __declspec(noinline) void OnOp(void* stack, uint8_t kind)
     {
         g.seen[kind].fetch_add(1, std::memory_order_relaxed);
@@ -358,22 +358,22 @@ namespace bptrace {
             if (fn && InSet(fn)) Record(stack, fn, kind);
         } __except (EXCEPTION_EXECUTE_HANDLER) {
             g.faults.fetch_add(1, std::memory_order_relaxed);
-            g.active.store(false, std::memory_order_relaxed);      // on se tait : les relais ne font plus que passer la main
+            g.active.store(false, std::memory_order_relaxed);      // go silent: the relays now only pass control on
         }
     }
-    // Les relais : on note, PUIS on appelle la fonction d'origine (rien n'est touche apres : elle peut ouvrir une boucle de
-    // messages - arret sur point d'arret de l'editeur - pendant laquelle un trace_stop / trace_start peut passer).
+    // The relays: record, THEN call the original function (nothing is touched afterwards: it may open a message
+    // loop - editor breakpoint halt - during which a trace_stop / trace_start can go through).
     static void HookNode(void* self, void* stack, void* result)  { OnOp(stack, K_NODE);  g.orig[K_NODE](self, stack, result); }
     static void HookWire(void* self, void* stack, void* result)  { OnOp(stack, K_WIRE);  g.orig[K_WIRE](self, stack, result); }
     static void HookBreak(void* self, void* stack, void* result) { OnOp(stack, K_BREAK); g.orig[K_BREAK](self, stack, result); }
     static void HookEntry(void* self, void* stack, void* result) { OnOp(stack, K_ENTRY); g.orig[K_ENTRY](self, stack, result); }
     static void* const kHook[K_COUNT] = { (void*)&HookNode, (void*)&HookWire, (void*)&HookBreak, (void*)&HookEntry };
 
-    // ------------------------------------------------------------------------------------------ partie froide (fil principal)
+    // ------------------------------------------------------------------------------------------ cold part (main thread)
     struct Fn {
-        void* fn = nullptr; int32_t index = -1;                    // UFunction + InternalIndex (vivante a la lecture ?)
-        const uint8_t* script = nullptr; int32_t scriptNum = 0;    // bytecode au moment de la pose
-        void* cls = nullptr; int32_t clsIndex = -1; void* clsCls = nullptr;   // classe proprietaire (BlueprintGeneratedClass)
+        void* fn = nullptr; int32_t index = -1;                    // UFunction + InternalIndex (still alive at read time?)
+        const uint8_t* script = nullptr; int32_t scriptNum = 0;    // bytecode at install time
+        void* cls = nullptr; int32_t clsIndex = -1; void* clsCls = nullptr;   // owning class (BlueprintGeneratedClass)
         uint8_t firstOp = 0; bool traceOps = false, quiet = false;
         std::string path, shortName, clsName;
     };
@@ -406,11 +406,11 @@ namespace bptrace {
         g.nodeCount = g.objCount = 0;
         g.ringTotal = g.execTotal = g.recorded = g.quietEvents = 0;
         g.nodesDropped = g.objsDropped = g.badOffset = g.noThread = g.stackOverflow = 0;
-        for (int i = 0; i < kMaxThreads; ++i) g.thr[i].depth = 0;   // les executions en cours repartent de zero
+        for (int i = 0; i < kMaxThreads; ++i) g.thr[i].depth = 0;   // running executions start again from zero
         ++g.gen;
     }
 
-    // Remet les cases de GNatives qui pointent encore vers nous. foreign = cases que quelqu'un d'autre a changees (laissees).
+    // Restores the GNatives slots that still point to us. foreign = slots someone else changed (left as is).
     static void Uninstall(int& restored, int& foreign)
     {
         Cold& c = C();
@@ -440,8 +440,8 @@ namespace bptrace {
     }
     static std::string Hex(uint32_t v) { char b[16]; sprintf_s(b, "0x%X", v); return b; }
 
-    // Pose une session. natives = GNatives (256 pointeurs) ; orig[k] = fonction d'origine ATTENDUE dans la case kOpcode[k].
-    // Ne depend pas du moteur (le banc d'essai hors DevKit l'appelle avec une fausse table).
+    // Installs a session. natives = GNatives (256 pointers); orig[k] = original function EXPECTED in slot kOpcode[k].
+    // Does not depend on the engine (the test bench outside the DevKit calls it with a fake table).
     static bool StartSession(void** natives, const Exec_t orig[K_COUNT], std::vector<Fn>& fns, bool entries, bool wires,
                              int& prevRestored, std::string& err)
     {
@@ -452,7 +452,7 @@ namespace bptrace {
         if (fns.size() > kMaxFunctions) { err = "too many functions"; return false; }
         if (!EnsureBuffers()) { err = "VirtualAlloc failed (trace buffers)"; return false; }
         const bool want[K_COUNT] = { true, wires, true, entries };
-        // 1) Chaque case visee doit contenir la fonction d'origine attendue (ou notre relais d'une session precedente).
+        // 1) Every targeted slot must hold the expected original function (or our relay from a previous session).
         for (int k = 0; k < K_COUNT; ++k) {
             if (!want[k]) continue;
             void* cur = nullptr;
@@ -462,10 +462,10 @@ namespace bptrace {
                 return false;
             }
         }
-        // 2) Ancienne session : on retire d'abord.
+        // 2) Previous session: remove it first.
         int foreign = 0;
         if (c.natives) UninstallSEH(&prevRestored, &foreign);
-        // 3) Etat neuf, PUIS pointeurs (un relais doit trouver ses tables des le 1er appel).
+        // 3) Fresh state, THEN pointers (a relay must find its tables from the 1st call).
         AcquireSRWLockExclusive(&g.lock);
         g.active.store(false, std::memory_order_relaxed);
         for (uint32_t i = 0; i < kSetSize; ++i) { g.set[i].store(nullptr, std::memory_order_relaxed); g.setFn[i] = -1; }
@@ -479,7 +479,7 @@ namespace bptrace {
         }
         g.fnCount = (uint32_t)fns.size();
         ResetLocked();
-        memset(g.thr, 0, sizeof(g.thr));                           // les fils d'une ancienne session ne gardent pas leur place
+        memset(g.thr, 0, sizeof(g.thr));                           // threads of a previous session do not keep their slot
         for (int k = 0; k < K_COUNT; ++k) if (orig[k]) g.orig[k] = orig[k];
         g.entryHooked = entries;
         g.faults.store(0, std::memory_order_relaxed);
@@ -488,7 +488,7 @@ namespace bptrace {
         c.fns.swap(fns); c.natives = natives; c.wires = wires; c.entries = entries;
         g.active.store(true, std::memory_order_relaxed);
         ReleaseSRWLockExclusive(&g.lock);
-        // 4) Les relais.
+        // 4) The relays.
         for (int k = 0; k < K_COUNT; ++k) {
             if (!want[k]) continue;
             if (WriteSlotSEH(natives, kOpcode[k], kHook[k])) c.installed[k] = true;
@@ -508,19 +508,19 @@ namespace bptrace {
         ReleaseSRWLockExclusive(&g.lock);
     }
 
-    // Copie de tout l'etat, prise sous verrou ; les noms se resolvent ensuite sans verrou.
+    // Copy of the whole state, taken under lock; names are resolved afterwards without lock.
     struct Snap {
         bool running = false; double elapsed = 0;
         uint64_t seen[K_COUNT] = { 0, 0, 0, 0 };
         uint64_t faults = 0, recorded = 0, quietEvents = 0, ringTotal = 0, execTotal = 0;
         uint64_t nodesDropped = 0, objsDropped = 0, badOffset = 0, noThread = 0, stackOverflow = 0;
         int64_t qpc0 = 0, qpcFreq = 0;
-        std::vector<Ev> events;               // du plus ancien au plus recent
-        std::vector<ExecRec> execs;           // du plus ancien au plus recent
-        std::vector<NodeRec> nodes;           // toute la table (indice = case)
-        std::vector<ObjRec> objs;             // toute la table (indice = case)
+        std::vector<Ev> events;               // oldest to newest
+        std::vector<ExecRec> execs;           // oldest to newest
+        std::vector<NodeRec> nodes;           // whole table (index = slot)
+        std::vector<ObjRec> objs;             // whole table (index = slot)
         std::vector<uint32_t> fnCalls;
-        std::vector<int32_t> openLastNode;    // case du dernier noeud des executions encore ouvertes (a compter dans ends)
+        std::vector<int32_t> openLastNode;    // slot of the last node of executions still open (to count in ends)
         std::vector<uint32_t> openIds;
         double Sec(int64_t t) const { return qpcFreq ? double(t - qpc0) / double(qpcFreq) : 0.0; }
     };
@@ -556,20 +556,20 @@ namespace bptrace {
     }
 }
 
-#ifndef DEVKITAPI_TRACE_SELFTEST   // --------------------------------------------------- partie liee au moteur (DLL seulement)
+#ifndef DEVKITAPI_TRACE_SELFTEST   // --------------------------------------------------- engine-bound part (DLL only)
 
 namespace bptrace {
     typedef void* (*GetDebugData_t)(void* cls);
     typedef bool  (*DbgIsValid_t)(const void* dbg);
     typedef void* (*FindNode_t)(const void* dbg, void* fn, int codeOffset, bool allowImpreciseHit);
     typedef void* (*FindPin_t)(const void* dbg, void* fn, int codeOffset);
-    // Titre lisible d'un noeud (2026-12-06) : FText UEdGraphNode::GetNodeTitle(ENodeTitleType::Type) const est VIRTUELLE.
-    // Case 93 de la table virtuelle, prouvee sur UEdGraphNode (Engine 0xD35920) et UK2Node_CallFunction (BlueprintGraph
-    // 0x10DDA0) ; reverifiee a l'execution sur l'objet par defaut de EdGraphNode avant le 1er appel, sinon pas de titre.
-    typedef void* (*NodeTitle_t)(void* node, void* outText, int titleType);      // rcx = noeud, rdx = FText rendu, r8d = type
+    // Readable title of a node (2026-12-06): FText UEdGraphNode::GetNodeTitle(ENodeTitleType::Type) const is VIRTUAL.
+    // Slot 93 of the vtable, proven on UEdGraphNode (Engine 0xD35920) and UK2Node_CallFunction (BlueprintGraph
+    // 0x10DDA0); re-checked at runtime on the default object of EdGraphNode before the 1st call, otherwise no title.
+    typedef void* (*NodeTitle_t)(void* node, void* outText, int titleType);      // rcx = node, rdx = returned FText, r8d = type
     typedef const FStringRaw* (*TextToString_t)(const void* text);
     typedef void  (*TextDtor_t)(void* text);
-    static const int kTitleSlot = 93, kTitleListView = 1;                        // ENodeTitleType::ListView = une seule ligne
+    static const int kTitleSlot = 93, kTitleListView = 1;                        // ENodeTitleType::ListView = a single line
 
     struct TraceApi {
         void** natives = nullptr; Exec_t orig[K_COUNT] = { nullptr, nullptr, nullptr, nullptr };
@@ -577,7 +577,7 @@ namespace bptrace {
         FindNode_t FindNode = nullptr; FindPin_t FindPin = nullptr, FindMacro = nullptr;
         bool tried = false, ok = false, names = false; std::string missing;
         void* BaseNodeTitle = nullptr; TextToString_t TextToString = nullptr; TextDtor_t TextDtor = nullptr;
-        int titleState = 0;                                    // 0 = pas encore verifie, 1 = utilisable, -1 = refuse
+        int titleState = 0;                                    // 0 = not checked yet, 1 = usable, -1 = refused
         void Init()
         {
             if (tried) return;
@@ -606,12 +606,12 @@ namespace bptrace {
                 if (!*r.dst) { missing += std::string(r.sym) + " "; if (r.required) ok = false; }
             }
             names = GetDebugData && FindNode;
-            if (!missing.empty()) FileLog("trace: exports manquants : %s", missing.c_str());
+            if (!missing.empty()) FileLog("trace: missing exports: %s", missing.c_str());
         }
     };
     static TraceApi& TApi() { static TraceApi a; return a; }
 
-    // Appels du moteur a la lecture : jamais d'objet C++ a destructeur dans une fonction __try.
+    // Engine calls at read time: never a C++ object with a destructor inside a __try function.
     static void* FindNodeSEH(FindNode_t f, const void* dbg, void* fn, int off)
     {
         __try { return f(dbg, fn, off, false); } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
@@ -625,8 +625,8 @@ namespace bptrace {
         __try { return f(dbg); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     }
 
-    // Appel de GetNodeTitle : le FText est rendu dans un tampon de la pile, lu par FText::ToString, puis detruit par ~FText.
-    // Rend le nombre de caracteres copies dans out, -1 si faute.
+    // Call to GetNodeTitle: the FText is returned into a stack buffer, read by FText::ToString, then destroyed by ~FText.
+    // Returns the number of characters copied into out, -1 on fault.
     static int NodeTitleSEH(void* node, TextToString_t toStr, TextDtor_t dtor, wchar_t* out, int cap)
     {
         __try {
@@ -645,7 +645,7 @@ namespace bptrace {
     {
         __try { return (*(void***)obj)[slot]; } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
     }
-    // Les titres ne servent que si la case 93 de l'objet par defaut de EdGraphNode EST l'export GetNodeTitle de ce build.
+    // Titles are only used if slot 93 of the EdGraphNode default object IS the GetNodeTitle export of this build.
     static bool TitlesUsable()
     {
         TraceApi& ea = TApi();
@@ -655,7 +655,7 @@ namespace bptrace {
         void* cls = Api().StaticFindObject(nullptr, ANY_PACKAGE, L"/Script/Engine.EdGraphNode", false);
         void* cdo = cls ? Api3().GetDefaultObject(cls, true) : nullptr;
         if (!cdo || VtSlotSEH(cdo, kTitleSlot) != ea.BaseNodeTitle) {
-            FileLog("trace: titres de noeuds refuses (case %d de la table virtuelle != UEdGraphNode::GetNodeTitle)", kTitleSlot);
+            FileLog("trace: node titles refused (vtable slot %d != UEdGraphNode::GetNodeTitle)", kTitleSlot);
             return false;
         }
         ea.titleState = 1;
@@ -666,14 +666,14 @@ namespace bptrace {
         if (!node || !TitlesUsable()) return std::string();
         wchar_t w[200];
         const int n = NodeTitleSEH(node, TApi().TextToString, TApi().TextDtor, w, 200);
-        if (n < 0) { TApi().titleState = -1; FileLog("trace: faute dans GetNodeTitle, titres coupes"); return std::string(); }
+        if (n < 0) { TApi().titleState = -1; FileLog("trace: fault in GetNodeTitle, titles turned off"); return std::string(); }
         std::string t = WideToUtf8(w, n);
         for (char& ch : t) if (ch == '\n' || ch == '\r' || ch == '\t') ch = ' ';
         return t;
     }
 
     static std::string Lower(std::string s) { for (char& ch : s) ch = (char)tolower((unsigned char)ch); return s; }
-    // "/Game/X/BP.BP_C:Fonction" -> "BP_C.Fonction"
+    // "/Game/X/BP.BP_C:Function" -> "BP_C.Function"
     static std::string ShortFn(const std::string& path, const std::string& fallbackName)
     {
         const size_t colon = path.rfind(':');
@@ -696,7 +696,7 @@ namespace bptrace {
     static bool Run(Command* c);
 }
 
-// Appelee par ShutdownModule : aucune case de GNatives ne doit rester vers la DLL quand elle est dechargee.
+// Called by ShutdownModule: no GNatives slot may still point into the DLL when it is unloaded.
 static void TraceShutdown() { bptrace::Shutdown(); }
 
 static bool TraceCommand(Command* c)
@@ -709,7 +709,7 @@ static bool bptrace::Run(Command* c)
 {
     Cold& cold = C();
 
-    // trace_stop d'abord : il doit TOUJOURS pouvoir remettre les pointeurs (meme editeur pas pret).
+    // trace_stop first: it must ALWAYS be able to restore the pointers (even if the editor is not ready).
     if (c->cmd == "trace_stop") {
         int restored = 0, foreign = 0; bool was = false;
         StopSession(restored, foreign, was);
@@ -749,7 +749,7 @@ static bool bptrace::Run(Command* c)
         if (!funcClass || !arr || !arr->Objects) { c->reply = ErrReply(c, "exports not resolved (UFunction / GUObjectArray)"); return true; }
         void* bpgc = Api3().UBlueprintGeneratedClassClass();
 
-        // Inventaire des fonctions visees : toute UFunction chargee qui a du bytecode (Script.Num > 0) sous target.
+        // Inventory of the targeted functions: every loaded UFunction that has bytecode (Script.Num > 0) under target.
         std::vector<Fn> found; int excluded = 0, matched = 0;
         for (int i = 0; i < arr->NumElements; ++i) {
             void* o = unlock::ObjAt(arr, i);
@@ -767,7 +767,7 @@ static bool bptrace::Run(Command* c)
             const std::string fname = colon == std::string::npos ? NameOf(o) : path.substr(colon + 1);
             if (spy::InList(exclude, fname)) { ++excluded; continue; }
             ++matched;
-            if ((int)found.size() >= maxFns) continue;               // on compte tout, pour un message d'erreur exact
+            if ((int)found.size() >= maxFns) continue;               // count everything, for an exact error message
             Fn f;
             f.fn = o; f.index = unlock::At<int32_t>(o, kObjIndex); f.script = script; f.scriptNum = num;
             f.firstOp = script[0];
@@ -792,7 +792,7 @@ static bool bptrace::Run(Command* c)
             return true;
         }
 
-        // Bilan avant la pose : donnees de debogage par classe, opcodes de trace, marqueur d'entree.
+        // Summary before installing: debug data per class, trace opcodes, entry marker.
         int withOps = 0, noEntry = 0, nQuiet = 0, classes = 0, classesDbg = 0;
         std::unordered_map<void*, bool> clsDbg; std::string noDbg = "["; int noDbgShown = 0;
         for (const Fn& f : found) {
@@ -842,7 +842,7 @@ static bool bptrace::Run(Command* c)
     auto has = [&](const std::string& hay) { return contains.empty() || Lower(hay).find(contains) != std::string::npos; };
     auto fnName = [&](int fi) { return (fi >= 0 && (size_t)fi < fns.size()) ? fns[(size_t)fi].shortName : std::string("?"); };
 
-    // Table de debogage de la classe proprietaire de chaque fonction (nullptr = fonction ou classe disparue / recompilee).
+    // Debug table of the owning class of each function (nullptr = function or class gone / recompiled).
     std::vector<void*> dbgOf(fns.size(), nullptr); std::vector<char> dbgTried(fns.size(), 0);
     auto debugData = [&](int fi) -> void* {
         if (fi < 0 || (size_t)fi >= fns.size()) return nullptr;
@@ -876,7 +876,7 @@ static bool bptrace::Run(Command* c)
         return ni.title + " <" + (ni.node.compare(0, 7, "K2Node_") == 0 ? ni.node.substr(7) : ni.node) + ">";
     };
 
-    // Objets : nom + monde, d'apres les noms notes au 1er passage (lisibles meme apres la fin du PIE).
+    // Objects: name + world, from the names recorded on the 1st pass (readable even after the end of the PIE).
     struct ObjInfo { std::string name, world; bool done = false; };
     std::vector<ObjInfo> objInfo(snap.objs.size());
     auto objOf = [&](int oi) -> const ObjInfo& {
@@ -893,20 +893,20 @@ static bool bptrace::Run(Command* c)
         auto it = callerCache.find(e.callerFn);
         if (it != callerCache.end()) return it->second;
         std::string name = "?";
-        const int fi = FnIndexLocked(e.callerFn);                   // fil principal, session figee : lecture sans verrou sans danger
+        const int fi = FnIndexLocked(e.callerFn);                   // main thread, frozen session: lock-free read is safe
         if (fi >= 0 && (size_t)fi < fns.size()) name = fns[(size_t)fi].shortName;
         else if (arr && e.callerIndex >= 0 && e.callerIndex < arr->NumElements && unlock::ObjAt(arr, e.callerIndex) == e.callerFn
                  && unlock::At<void*>(e.callerFn, kObjClass) == cold.funcClass) name = ShortFn(PathNameOf(e.callerFn), NameOf(e.callerFn));
         return callerCache[e.callerFn] = name;
     };
 
-    // Evenements par execution (pour reconstruire le chemin de noeuds).
+    // Events per execution (to rebuild the node path).
     std::unordered_map<uint32_t, std::vector<uint32_t>> evOf;
     for (size_t i = 0; i < snap.events.size(); ++i) if (snap.events[i].exec) evOf[snap.events[i].exec].push_back((uint32_t)i);
     std::unordered_map<uint32_t, bool> isOpen;
     for (uint32_t id : snap.openIds) isOpen[id] = true;
 
-    // Executions, de la plus recente a la plus ancienne ; on garde les nExecs premieres qui passent les filtres.
+    // Executions, newest to oldest; keep the first nExecs that pass the filters.
     std::vector<std::string> execJson;
     for (size_t k = snap.execs.size(); k-- > 0 && (int)execJson.size() < (std::max)(0, nExecs); ) {
         const ExecRec& e = snap.execs[k];
@@ -931,7 +931,7 @@ static bool bptrace::Run(Command* c)
             }
         }
         std::string path;
-        if (seenEv < e.events) path = "... > ";                      // debut sorti de la chronologie
+        if (seenEv < e.events) path = "... > ";                      // start has left the timeline
         const size_t n = steps.size(), headN = 6, tailN = (size_t)pathMax - headN;
         for (size_t i = 0; i < n; ++i) {
             if (n > (size_t)pathMax && i == headN) { path += "...(+" + std::to_string(n - (size_t)pathMax) + ")... > "; i = n - tailN; }
@@ -957,10 +957,10 @@ static bool bptrace::Run(Command* c)
         execJson.push_back(j);
     }
     std::string executions = "[";
-    for (size_t i = execJson.size(); i-- > 0; ) { executions += execJson[i]; if (i) executions += ","; }   // ordre chronologique
+    for (size_t i = execJson.size(); i-- > 0; ) { executions += execJson[i]; if (i) executions += ","; }   // chronological order
     executions += "]";
 
-    // Compteurs par noeud (les plus executes d'abord).
+    // Per-node counters (most executed first).
     std::vector<size_t> nOrder; size_t nodesDistinct = 0;
     for (size_t i = 0; i < snap.nodes.size(); ++i) if (snap.nodes[i].key) { ++nodesDistinct; nOrder.push_back(i); }
     std::sort(nOrder.begin(), nOrder.end(), [&](size_t a, size_t b) {
@@ -980,7 +980,7 @@ static bool bptrace::Run(Command* c)
     }
     nodes += "]";
 
-    // Entrees par fonction (opcode 0x4C a l'offset 0) : y compris les stubs d'events, qui n'ont pas de noeud.
+    // Entries per function (opcode 0x4C at offset 0): including event stubs, which have no node.
     std::vector<int> cOrder;
     for (size_t i = 0; i < snap.fnCalls.size() && i < fns.size(); ++i) if (snap.fnCalls[i] && has(fns[i].shortName)) cOrder.push_back((int)i);
     std::sort(cOrder.begin(), cOrder.end(), [&](int a, int b) { return snap.fnCalls[(size_t)a] > snap.fnCalls[(size_t)b]; });
@@ -990,7 +990,7 @@ static bool bptrace::Run(Command* c)
                + (fns[(size_t)cOrder[i]].quiet ? ",\"quiet\":true" : "") + "}";
     calls += "]";
 
-    // Chronologie brute (derniers evenements, du plus ancien au plus recent).
+    // Raw timeline (latest events, oldest to newest).
     std::vector<size_t> tl;
     for (size_t i = snap.events.size(); i-- > 0 && (int)tl.size() < (std::max)(0, recent); ) {
         const Ev& x = snap.events[i];

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-r"""native_spy.py - cote Python de l'« espion du moteur » (commandes nspy_start / nspy_read / nspy_stop de la DLL DevKitApi).
-Traduit des motifs de noms en adresses (table tiree du PDB : editor_syms.py), ecarte les fonctions dangereuses a detourner,
-envoie la commande, puis rend le resultat lisible : noms, signatures, arguments decodes, fonctions appelantes.
-Utilise par l'outil MCP devkit_native_spy et par test_native_spy.py.
+r"""native_spy.py - Python side of the "engine spy" (commands nspy_start / nspy_read / nspy_stop of the DevKitApi DLL).
+Turns name patterns into addresses (table read from the PDB: editor_syms.py), drops functions that are unsafe to detour,
+sends the command, then makes the result readable: names, signatures, decoded arguments, calling functions.
+Used by the MCP tool devkit_native_spy and by test_native_spy.py.
 
-    python native_spy.py find "APrimalDinoCharacter::*Target*"     # sans DevKit : ce qui serait espionne (+ fonctions ecartees)
+    python native_spy.py find "APrimalDinoCharacter::*Target*"     # no DevKit needed: what would be spied on (+ dropped functions)
 
-send = fonction(dict, timeout) -> dict (reponse de la DLL).
+send = function(dict, timeout) -> dict (DLL reply).
 """
 import fnmatch, os, struct, sys
 
@@ -17,7 +17,7 @@ import editor_syms  # noqa: E402
 
 MAX_HOOKS = 1024
 MODULE = "UE4Editor-ShooterGame.dll"
-_head_cache = {}            # rva -> raison ("" = sure)
+_head_cache = {}            # rva -> reason ("" = safe)
 _pe = None
 
 
@@ -27,12 +27,12 @@ def _split(s):
 
 def table():
     if not os.path.exists(editor_syms.DEFAULT_TSV):
-        raise RuntimeError("table des fonctions absente : lancer  python tools\\editor_syms.py build")
+        raise RuntimeError("function table missing: run  python tools\\editor_syms.py build")
     return editor_syms.load()
 
 
 def resolve(target, exclude=""):
-    """Motifs (separes par ;) -> lignes (rva, taille, nom, signature), une par ADRESSE, triees."""
+    """Patterns (separated by ;) -> rows (rva, size, name, signature), one per ADDRESS, sorted."""
     t = table()
     rows = {}
     for pat in _split(target):
@@ -48,11 +48,11 @@ def resolve(target, exclude=""):
 
 
 def head_problem(rva, size, dll=editor_syms.DEFAULT_DLL):
-    """Raison pour laquelle detourner cette fonction serait dangereux, ou "" si rien n'est vu.
-    Le detour remplace les premieres instructions (au moins 5 octets) par un saut. Dangereux si :
-      - la fonction SAUTE elle-meme au milieu de ces octets (boucle qui revient juste apres le debut) ;
-      - un `call` court tient entierement dans ces octets (un fil deja dedans reviendrait au milieu du saut).
-    Lecture seule du fichier .dll (capstone)."""
+    """Reason why detouring this function would be unsafe, or "" if nothing is seen.
+    The detour replaces the first instructions (at least 5 bytes) with a jump. Unsafe if:
+      - the function itself JUMPS into the middle of these bytes (a loop that comes back just after the start);
+      - a short `call` fits entirely in these bytes (a thread already inside would return into the middle of the jump).
+    Reads the .dll file only (capstone)."""
     if rva in _head_cache:
         return _head_cache[rva]
     global _pe
@@ -63,15 +63,15 @@ def head_problem(rva, size, dll=editor_syms.DEFAULT_DLL):
     try:
         code = _pe.get_data(rva, n)
     except Exception:
-        _head_cache[rva] = "illisible"
+        _head_cache[rva] = "unreadable"
         return _head_cache[rva]
     md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
     head_end, reason, off = 0, "", 0
     for addr, sz, mnem, ops in md.disasm_lite(code, rva):
         end = addr + sz
-        if head_end == 0:                                    # encore dans les instructions deplacees
+        if head_end == 0:                                    # still in the relocated instructions
             if mnem == "call" and end - rva < 5:
-                reason = "call_dans_le_debut"
+                reason = "call_in_start"
                 break
             if end - rva >= 5:
                 head_end = end
@@ -82,10 +82,10 @@ def head_problem(rva, size, dll=editor_syms.DEFAULT_DLL):
                 except ValueError:
                     tgt = -1
                 if head_end and rva < tgt < head_end:
-                    reason = "saut_vers_le_debut"
+                    reason = "jump_into_start"
                     break
                 if not head_end and rva < tgt < rva + 5:
-                    reason = "saut_vers_le_debut"
+                    reason = "jump_into_start"
                     break
         off = end - rva
     _head_cache[rva] = reason
@@ -93,13 +93,13 @@ def head_problem(rva, size, dll=editor_syms.DEFAULT_DLL):
 
 
 def plan(target, exclude="", check_heads=True):
-    """Ce qui serait espionne : (lignes retenues, [(ligne, raison)] ecartees)."""
+    """What would be spied on: (kept rows, [(row, reason)] dropped)."""
     rows = resolve(target, exclude)
     keep, dropped = [], []
     for r in rows:
         why = ""
         if 0 < r[1] < 5:
-            why = "trop_courte"
+            why = "too_short"
         elif check_heads:
             why = head_problem(r[0], r[1])
         (dropped if why else keep).append((r, why) if why else r)
@@ -109,10 +109,10 @@ def plan(target, exclude="", check_heads=True):
 def start(send, target, exclude="", stack=False, detail=200, hot=500000, check_heads=True):
     keep, dropped = plan(target, exclude, check_heads)
     if not keep:
-        return {"ok": False, "error": "aucune fonction ne correspond a %r (essayer action='find')" % target,
+        return {"ok": False, "error": "no function matches %r (try action='find')" % target,
                 "dropped": ["%s (%s)" % (r[2], why) for r, why in dropped[:50]]}
     if len(keep) > MAX_HOOKS:
-        return {"ok": False, "error": "%d fonctions correspondent, le maximum est %d : preciser le motif ou utiliser exclude" % (len(keep), MAX_HOOKS),
+        return {"ok": False, "error": "%d functions match, the maximum is %d: narrow the pattern or use exclude" % (len(keep), MAX_HOOKS),
                 "sample": [r[2] for r in keep[:40]]}
     t = table()
     req = {"cmd": "nspy_start", "module": MODULE, "timestamp": t.timestamp, "size_of_image": t.size_of_image,
@@ -136,7 +136,7 @@ def start(send, target, exclude="", stack=False, detail=200, hot=500000, check_h
             "dropped_before_count": len(dropped), "sample": [r[2] for r in keep[:30]]}
 
 
-# ---- decodage des arguments d'apres la signature (convention Windows x64) ------------------------------------------------
+# ---- argument decoding from the signature (Windows x64 calling convention) ------------------------------------------------
 
 def _split_params(s):
     out, depth, cur = [], 0, ""
@@ -155,7 +155,7 @@ def _split_params(s):
 
 
 def parse_signature(sig, name):
-    """-> (statique, type de retour, [types des parametres]) ou None si la signature n'est pas exploitable."""
+    """-> (static, return type, [parameter types]) or None if the signature cannot be used."""
     if not sig or "(" not in sig:
         return None
     i = sig.find(name + "(")
@@ -211,8 +211,8 @@ def _fmt_int(t, v):
 
 
 def decode_args(sig, name, ev):
-    """Arguments lisibles d'un evenement. HEURISTIQUE : repose sur la signature du PDB et la convention d'appel ; un petit
-    struct rendu par valeur (<= 8 o) decale tout d'un cran (signale par '?retour')."""
+    """Readable arguments of an event. HEURISTIC: relies on the PDB signature and the calling convention; a small
+    struct returned by value (<= 8 bytes) shifts everything by one slot (flagged by '?return')."""
     a = [int(x, 16) for x in ev.get("a", [])]
     s = [int(x, 16) for x in ev.get("s", [])]
     x = [int(v, 16) for v in ev.get("x", [])]
@@ -227,7 +227,7 @@ def decode_args(sig, name, ev):
 
     p = parse_signature(sig, name)
     out = []
-    if not p:                                                # pas de signature : les 4 registres bruts + objets reconnus
+    if not p:                                                # no signature: the 4 raw registers + recognized objects
         for slot in range(4):
             out.append("a%d=%s" % (slot, obj(slot) or ("0x%X" % a[slot])))
         return out
@@ -236,10 +236,10 @@ def decode_args(sig, name, ev):
     if not static and "::" in name:
         out.append("this=%s" % (obj(0) or ("0x%X" % a[0]))); slot = 1
     if _by_value_aggregate(ret):
-        out.append("?retour=0x%X" % (raw(slot) or 0)); slot += 1
+        out.append("?return=0x%X" % (raw(slot) or 0)); slot += 1
     for t in params:
         if slot >= 8:
-            out.append("%s=…" % t); slot += 1
+            out.append("%s=..." % t); slot += 1
             continue
         short = t.replace("class ", "").replace("struct ", "").replace("enum ", "").replace(" const", "").replace(" *", "*").replace(" &", "&")
         if _is_float(t):
@@ -251,9 +251,9 @@ def decode_args(sig, name, ev):
             out.append("%s=%.6g" % (short, val))
         else:
             v = raw(slot)
-            # Un nom d'objet n'est affiche que pour un parametre qui PEUT etre un pointeur. Un bool / int / enum n'occupe que
-            # le bas du registre : le reste est du dechet qui peut ressembler a un objet vivant (vu le 2026-11-22 :
-            # `bool=TestMapArea [client]` dans PlayAnimMontage).
+            # An object name is only shown for a parameter that CAN be a pointer. A bool / int / enum only uses
+            # the low part of the register: the rest is garbage that can look like a live object (seen on 2026-11-22:
+            # `bool=TestMapArea [client]` in PlayAnimMontage).
             pointerish = ("*" in t) or ("&" in t) or t.startswith(("class ", "struct ", "union "))
             o = obj(slot) if pointerish else None
             out.append("%s=%s" % (short, o if o else _fmt_int(t, v if v is not None else 0)))
@@ -262,7 +262,7 @@ def decode_args(sig, name, ev):
 
 
 def _where(t, node):
-    """{"module","rva"} / {"addr"} -> texte « Classe::Fonction+0x3F »."""
+    """{"module","rva"} / {"addr"} -> text "Class::Function+0x3F"."""
     if not node:
         return "?"
     if "module" in node:
@@ -279,13 +279,13 @@ def read(send, top=40, recent=60, contains="", reset=False, this_max=6, stack_de
     t = table()
     only = ";".join("%X" % r for r in only_rvas) if only_rvas else ""
     if contains:
-        # Le filtre porte sur les NOMS : on le traduit en adresses pour la DLL.
+        # The filter applies to NAMES: it is turned into addresses for the DLL.
         c = contains.lower()
         only = ";".join("%X" % r[0] for r in t.rows if c in r[2].lower())
         if not only:
-            return {"ok": False, "error": "aucune fonction de la table ne contient %r" % contains}
+            return {"ok": False, "error": "no function in the table contains %r" % contains}
         if len(only) > 200000:
-            return {"ok": False, "error": "filtre 'contains' trop large (%d fonctions) : le preciser" % (only.count(";") + 1)}
+            return {"ok": False, "error": "'contains' filter too broad (%d functions): narrow it" %(only.count(";") + 1)}
     rep = send({"cmd": "nspy_read", "top": int(top), "recent": int(recent), "this_max": int(this_max), "reset": bool(reset), "only": only}, 120.0)
     if not rep.get("ok"):
         return rep
@@ -304,7 +304,7 @@ def read(send, top=40, recent=60, contains="", reset=False, this_max=6, stack_de
             this.append("%s [%s] x%d" % (d["object"], d["world"], o["count"]) if d else "%s x%d" % (o["ptr"], o["count"]))
         extra = f.get("distinct_this", 0) - len(this)
         functions.append({"function": name, "calls": f["calls"], "first_s": f["first_s"], "last_s": f["last_s"],
-                          "signature": sig, "this": this + (["+%d autre(s)" % extra] if extra > 0 else [])})
+                          "signature": sig, "this": this + (["+%d more" % extra] if extra > 0 else [])})
     timeline = []
     for e in res.get("timeline", []):
         name, sig = nm(e["rva"])
@@ -330,9 +330,9 @@ def stop(send):
 
 def find(target, exclude="", limit=80):
     keep, dropped = plan(target, exclude)
-    return {"ok": True, "count": len(keep), "functions": [(r[3] or r[2]) + "   [%d o]" % r[1] for r in keep[:limit]],
+    return {"ok": True, "count": len(keep), "functions": [(r[3] or r[2]) + "   [%d B]" % r[1] for r in keep[:limit]],
             "dropped_count": len(dropped), "dropped": ["%s (%s)" % (r[2], why) for r, why in dropped[:40]],
-            "note": "au plus %d fonctions par session" % MAX_HOOKS}
+            "note": "at most %d functions per session" % MAX_HOOKS}
 
 
 if __name__ == "__main__":
@@ -341,8 +341,8 @@ if __name__ == "__main__":
         r = find(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else "", limit=60)
         for line in r["functions"]:
             print("  " + line)
-        print("%d fonction(s) retenue(s), %d ecartee(s)" % (r["count"], r["dropped_count"]))
+        print("%d function(s) kept, %d dropped" % (r["count"], r["dropped_count"]))
         for line in r["dropped"]:
-            print("  ECARTEE " + line)
+            print("  DROPPED " + line)
     else:
         print(__doc__)

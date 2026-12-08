@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-r"""ping.py - client de test du socket DevKitApi (127.0.0.1:9877).
+r"""ping.py - test client for the DevKitApi socket (127.0.0.1:9877).
 
-Usage :
+Usage:
   python ping.py                       -> {"id":1,"cmd":"ping"}
-  python ping.py log "hello depuis Claude"   -> commande log (ligne [DevKitApi] hello... dans l'Output Log)
+  python ping.py log "hello from Claude"     -> log command (line [DevKitApi] hello... in the Output Log)
   python ping.py editor_ready
-  python ping.py raw '{"id":9,"cmd":"xxx"}'  -> envoie le JSON tel quel
+  python ping.py raw '{"id":9,"cmd":"xxx"}'  -> sends the JSON as is
 """
 import json, socket, sys
 
@@ -36,10 +36,10 @@ def main(argv):
         print(">>", req if isinstance(req, str) else json.dumps(req, ensure_ascii=False))
         print("<<", send(req))
     except ConnectionRefusedError:
-        print("connexion refusee : le DevKit ne tourne pas ou la DLL n'est pas chargee (voir devkitapi.log / ShooterGame.log)")
+        print("connection refused: the DevKit is not running or the DLL is not loaded (see devkitapi.log / ShooterGame.log)")
         return 1
     except socket.timeout:
-        print("timeout : socket ouvert mais pas de reponse (thread principal de l'editeur occupe ?)")
+        print("timeout: socket open but no answer (editor main thread busy?)")
         return 2
     return 0
 

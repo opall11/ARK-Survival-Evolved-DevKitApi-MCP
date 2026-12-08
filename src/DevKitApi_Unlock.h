@@ -1,19 +1,19 @@
-// DevKitApi_Unlock.h — commande unlock_bp (2026-11-05) : rend appelables/visibles en Blueprint les fonctions et proprietes
-// natives que le DevKit cache (drapeaux FUNC_BlueprintCallable / CPF_BlueprintVisible poses EN MEMOIRE sur les UFunction /
-// UProperty des classes /Script/<Package>). Le jeu cuit n'a jamais verifie ces drapeaux (la VM appelle le thunk exec par nom)
-// -> un mod qui utilise ces noeuds reste 100 % Blueprint. A relancer a chaque demarrage de l'editeur (rien n'est ecrit sur disque).
-// Inclus par DevKitApi.cpp APRES DevKitApi_Landscape.h. Tout passe par GetProcAddress (zero lien avec UE4Editor-*.dll).
+// DevKitApi_Unlock.h - unlock_bp command (2026-11-05): makes callable/visible in Blueprint the native functions and properties
+// that the DevKit hides (FUNC_BlueprintCallable / CPF_BlueprintVisible flags set IN MEMORY on the UFunction /
+// UProperty of the /Script/<Package> classes). The cooked game never checked these flags (the VM calls the exec thunk by name)
+// -> a mod that uses these nodes stays 100 % Blueprint. Must be run again at every editor start (nothing is written to disk).
+// Included by DevKitApi.cpp AFTER DevKitApi_Landscape.h. Everything goes through GetProcAddress (zero link to UE4Editor-*.dll).
 //
-// PREUVES (PDB UE4Editor-ShooterGame.pdb lu dans Ghidra le 2026-11-05 = build EDITEUR, pas le serveur) :
-//  UObjectBase : ObjectFlags +0x08, InternalIndex +0x0C, Class +0x10, Name +0x18, Outer +0x28   (taille 0x38)
-//  UField::Next +0x38 ; UStruct::SuperStruct +0x40, Children +0x48, PropertyLink +0x70          (UStruct taille 0xA8)
-//  UFunction::FunctionFlags +0xA8 (uint32), NumParms +0xAE, Func +0xC0                            (taille 0xC8)
-//  UProperty::ArrayDim +0x40, ElementSize +0x44, PropertyFlags +0x48 (uint64), Offset_Internal +0x64 (taille 0x88)
-//  FUObjectArray (export data `?GUObjectArray@@3VFUObjectArray@@A`, CoreUObject 0x2EB138) : ObjObjects +0x10 =
+// PROOFS (PDB UE4Editor-ShooterGame.pdb read in Ghidra on 2026-11-05 = EDITOR build, not the server):
+//  UObjectBase: ObjectFlags +0x08, InternalIndex +0x0C, Class +0x10, Name +0x18, Outer +0x28   (size 0x38)
+//  UField::Next +0x38 ; UStruct::SuperStruct +0x40, Children +0x48, PropertyLink +0x70          (UStruct size 0xA8)
+//  UFunction::FunctionFlags +0xA8 (uint32), NumParms +0xAE, Func +0xC0                            (size 0xC8)
+//  UProperty::ArrayDim +0x40, ElementSize +0x44, PropertyFlags +0x48 (uint64), Offset_Internal +0x64 (size 0x88)
+//  FUObjectArray (data export `?GUObjectArray@@3VFUObjectArray@@A`, CoreUObject 0x2EB138): ObjObjects +0x10 =
 //  FChunkedFixedUObjectArray { Objects(FUObjectItem**) +0, PreAllocatedObjects +8, MaxElements +0x10, NumElements +0x14,
-//  MaxChunks +0x18, NumChunks +0x1C } ; FUObjectItem 16 o { Object +0, SerialNumber +8 } ; 65 536 items par chunk
-//  (IndexToObject : chunk = idx >> 16, cf. layouts.md).
-//  Drapeaux (ObjectBase.h 4.5, FUNC_BlueprintCallable 0x04000000 confirme par les ExtraFlags des T3D S+ = 201457664) :
+//  MaxChunks +0x18, NumChunks +0x1C } ; FUObjectItem 16 bytes { Object +0, SerialNumber +8 } ; 65 536 items per chunk
+//  (IndexToObject: chunk = idx >> 16, see layouts.md).
+//  Flags (ObjectBase.h 4.5, FUNC_BlueprintCallable 0x04000000 confirmed by the ExtraFlags of the S+ T3D = 201457664):
 //  FUNC_Native 0x400, FUNC_Event 0x800, FUNC_Delegate 0x100000, FUNC_BlueprintCallable 0x04000000, FUNC_BlueprintEvent 0x08000000,
 //  FUNC_BlueprintPure 0x10000000 ; CPF_BlueprintVisible 0x4, CPF_BlueprintReadOnly 0x10, CPF_Parm 0x80, CPF_Deprecated 0x20000000.
 #pragma once
@@ -48,8 +48,8 @@ namespace unlock {
     }
     template<class T> static inline T& At(void* o, size_t off) { return *(T*)((char*)o + off); }
 
-    // Types de propriete que le Blueprint 4.5 ne sait PAS representer en pin (UEdGraphSchema_K2::ConvertPropertyToPinType) :
-    // un noeud pose dessus afficherait "Unsupported param type" -> on ne les expose pas (option skip_unsupported).
+    // Property types that Blueprint 4.5 can NOT represent as a pin (UEdGraphSchema_K2::ConvertPropertyToPinType):
+    // a node placed on them would show "Unsupported param type" -> they are not exposed (option skip_unsupported).
     static bool IsUnsupportedPinClass(const std::string& n)
     {
         return n == "Int8Property" || n == "Int16Property" || n == "UInt16Property" || n == "UInt32Property"
@@ -61,7 +61,7 @@ static bool UnlockCommand(Command* c)
 {
     if (c->cmd != "unlock_bp") return false;
     // {"cmd":"unlock_bp","packages":"/Script/ShooterGame;/Script/Engine"(def ShooterGame),"functions":true,"properties":true,
-    //  "class":"PrimalDinoCharacter"(opt, une seule classe),"skip_unsupported":true,"read_only":false,"dry_run":false,"max_names":100}
+    //  "class":"PrimalDinoCharacter"(opt, a single class),"skip_unsupported":true,"read_only":false,"dry_run":false,"max_names":100}
     Api().Init();
     if (!Api().ok || !EditorReady()) { c->reply = ErrReply(c, "editor not ready"); return true; }
     unlock::FChunkedArrayRaw* arr = unlock::ObjArray();
@@ -105,8 +105,8 @@ static bool UnlockCommand(Command* c)
         return false;
     };
 
-    // names_file (def true) : liste COMPLETE des fonctions/proprietes debloquees ecrite dans <dossier DLL>\DevKitApi_unlock_names.txt
-    // (la reponse JSON n'en garde que max_names). Chaque ligne : "F Classe.Fonction" ou "P Classe.Propriete (TypeProperty)".
+    // names_file (def true): FULL list of unlocked functions/properties written to <DLL folder>\DevKitApi_unlock_names.txt
+    // (the JSON reply keeps only max_names of them). Each line: "F Class.Function" or "P Class.Property (TypeProperty)".
     const bool namesFile = ArgBool(c->args, "names_file", true);
     FILE* nf = nullptr;
     if (namesFile && !dry) {
@@ -119,7 +119,7 @@ static bool UnlockCommand(Command* c)
     const int n = arr->NumElements;
     for (int i = 0; i < n; ++i) {
         void* o = unlock::ObjAt(arr, i);
-        if (!o || unlock::At<void*>(o, unlock::kObjClass) != classClass) continue;     // seulement les UClass
+        if (!o || unlock::At<void*>(o, unlock::kObjClass) != classClass) continue;     // only UClass objects
         std::string path = PathNameOf(o);
         bool match = false;
         for (const std::string& p : prefixes) if (path.compare(0, p.size(), p) == 0) { match = true; break; }
@@ -156,7 +156,7 @@ static bool UnlockCommand(Command* c)
     }
     if (nf) fclose(nf);
     const DWORD dt = GetTickCount() - t0;
-    FileLog("unlock_bp%s: %d classes (%zu prefixe(s)), fonctions +%d (deja %d, non supportees %d, delegues %d), proprietes +%d (deja %d, non supportees %d), %lu ms",
+    FileLog("unlock_bp%s: %d classes (%zu prefix(es)), functions +%d (already %d, unsupported %d, delegates %d), properties +%d (already %d, unsupported %d), %lu ms",
             dry ? " [dry_run]" : "", classes, prefixes.size(), fnNew, fnAlready, fnSkipped, fnDelegate, propNew, propAlready, propSkipped, dt);
     std::string arrJson = "[";
     for (size_t k = 0; k < names.size(); ++k) { if (k) arrJson += ","; arrJson += JsonStr(names[k]); }
@@ -172,13 +172,13 @@ static bool UnlockCommand(Command* c)
     return true;
 }
 
-// Execution AUTOMATIQUE au demarrage (2026-11-05) : appelee depuis HookProc (thread principal) a chaque message
-// tant que l'editeur n'est pas pret ; des que EditorReady() -> un seul unlock_bp (defauts : /Script/ShooterGame, fonctions +
-// proprietes, liste complete dans DevKitApi_unlock_names.txt).
-// VERSION PUBLIQUE : DESACTIVEE PAR DEFAUT. Elle ne tourne que si le fichier DevKitApi_unlock_on.txt existe a cote de la DLL.
-// Raison : le cuiseur de mods (cook) recompile les Blueprints SANS ce deblocage ; un noeud qui appelle une fonction debloquee
-// fait echouer la cuisson ("should not be called from a Blueprint"). Le deblocage sert a lire et tester en PIE, pas a livrer.
-static void ExecuteCommandSEH(Command* c);   // defini dans DevKitApi.cpp (apres les includes)
+// AUTOMATIC run at startup (2026-11-05): called from HookProc (main thread) on every message
+// while the editor is not ready; as soon as EditorReady() -> a single unlock_bp (defaults: /Script/ShooterGame, functions +
+// properties, full list in DevKitApi_unlock_names.txt).
+// PUBLIC VERSION: DISABLED BY DEFAULT. It only runs if the file DevKitApi_unlock_on.txt exists next to the DLL.
+// Reason: the mod cooker recompiles Blueprints WITHOUT this unlock; a node that calls an unlocked function
+// makes the cook fail ("should not be called from a Blueprint"). The unlock is for reading and testing in PIE, not for shipping.
+static void ExecuteCommandSEH(Command* c);   // defined in DevKitApi.cpp (after the includes)
 static void AutoUnlockOnce()
 {
     static bool done = false;
@@ -191,6 +191,6 @@ static void AutoUnlockOnce()
     c->idJson = "\"auto\""; c->cmd = "unlock_bp";
     { JsonValue v; v.isNum = true; v.num = 0; c->args.emplace_back("max_names", v); }
     ExecuteCommandSEH(c);
-    FileLog("auto unlock_bp au demarrage -> %s", c->reply.c_str());
+    FileLog("auto unlock_bp at startup -> %s", c->reply.c_str());
     delete c;
 }

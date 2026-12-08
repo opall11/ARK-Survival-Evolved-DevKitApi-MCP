@@ -1,9 +1,9 @@
-// DevKitApi v0 — coquille : plugin DLL charge par le DevKit ARK (UE 4.5.1 Wildcard).
-// Expose un socket TCP 127.0.0.1:9877 (une requete JSON par ligne, une reponse JSON par ligne).
-// Regles (BRIEF.md §2) : aucun appel virtuel sur objet moteur, memoire via FMemory, UObjects sur le
-// thread principal uniquement (le thread socket ne fait que mettre en file), SEH autour de chaque commande.
-// Toutes les fonctions moteur sont resolues par GetProcAddress (zero lien avec UE4Editor-*.dll).
-// Preuves des signatures/layouts : refs\exports_utiles.md, refs\layouts.md.
+// DevKitApi v0 - shell: DLL plugin loaded by the ARK DevKit (UE 4.5.1 Wildcard).
+// Exposes a TCP socket 127.0.0.1:9877 (one JSON request per line, one JSON reply per line).
+// Rules (BRIEF.md section 2): no virtual call on engine objects, memory through FMemory, UObjects on the
+// main thread only (the socket thread only enqueues), SEH around every command.
+// All engine functions are resolved by GetProcAddress (no link against UE4Editor-*.dll).
+// Evidence for signatures/layouts: refs\exports_utiles.md, refs\layouts.md.
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -26,11 +26,11 @@
 #pragma comment(lib, "user32.lib")
 
 // ---------------------------------------------------------------------------------------------
-// Journal fichier (toujours dispo, meme si le moteur n'est pas encore pret)
+// File log (always available, even if the engine is not ready yet)
 // ---------------------------------------------------------------------------------------------
-static HINSTANCE g_hInstance = nullptr;   // pose dans DllMain ; sert a localiser la DLL (journal, liste blanche, racine Content)
+static HINSTANCE g_hInstance = nullptr;   // set in DllMain; used to locate the DLL (log, whitelist, Content root)
 
-// Dossier de la DLL (ex: <DevKit>/Engine/Plugins/DevKitApi/Binaries/Win64/), avec le separateur final. Vide si inconnu.
+// Folder of the DLL (e.g. <DevKit>/Engine/Plugins/DevKitApi/Binaries/Win64/), with the trailing separator. Empty if unknown.
 static std::wstring DllDir()
 {
     static std::wstring dir;
@@ -44,7 +44,7 @@ static std::wstring DllDir()
     return dir;
 }
 
-// Journal : devkitapi.log A COTE DE LA DLL (plus de chemin en dur).
+// Log: devkitapi.log NEXT TO THE DLL (no more hard-coded path).
 static const wchar_t* FileLogPath()
 {
     static std::wstring path;
@@ -70,7 +70,7 @@ static void FileLog(const char* fmt, ...)
 }
 
 // ---------------------------------------------------------------------------------------------
-// Exports moteur resolus a la volee (noms mangles verifies dans exports\*.txt)
+// Engine exports resolved on the fly (mangled names checked in exports\*.txt)
 // ---------------------------------------------------------------------------------------------
 static FARPROC Resolve(const wchar_t* dll, const char* sym)
 {
@@ -82,8 +82,8 @@ static FARPROC Resolve(const wchar_t* dll, const char* sym)
 typedef void* (*FMemoryMalloc_t)(size_t Count, unsigned int Alignment);
 typedef void  (*FMemoryFree_t)(void* Ptr);
 
-// Resolution unique. Si Core n'est pas la (impossible en pratique : c'est Core qui nous charge),
-// on retombe sur le CRT de facon COHERENTE (meme allocateur pour new et delete).
+// Resolved once. If Core is not there (impossible in practice: Core is what loads us),
+// we fall back to the CRT CONSISTENTLY (same allocator for new and delete).
 struct UEAlloc {
     FMemoryMalloc_t Malloc = nullptr;
     FMemoryFree_t   Free   = nullptr;
@@ -94,10 +94,10 @@ struct UEAlloc {
         useCrt = (!Malloc || !Free);
     }
 };
-static UEAlloc& Alloc() { static UEAlloc a; return a; }   // init au 1er appel (pas dans DllMain)
+static UEAlloc& Alloc() { static UEAlloc a; return a; }   // init on 1st call (not in DllMain)
 
-// operator new / delete globaux de la DLL -> FMemory (equivalent du PER_MODULE_BOILERPLATE d'UE4).
-// L'objet module est detruit par le moteur via notre destructeur virtuel -> passe par ce delete.
+// Global operator new / delete of the DLL -> FMemory (equivalent of UE4's PER_MODULE_BOILERPLATE).
+// The module object is destroyed by the engine through our virtual destructor -> goes through this delete.
 void* operator new(size_t n)                          { UEAlloc& a = Alloc(); return a.useCrt ? malloc(n ? n : 1) : a.Malloc(n, 0); }
 void* operator new[](size_t n)                        { UEAlloc& a = Alloc(); return a.useCrt ? malloc(n ? n : 1) : a.Malloc(n, 0); }
 void  operator delete(void* p) noexcept               { if (!p) return; UEAlloc& a = Alloc(); a.useCrt ? free(p) : a.Free(p); }
@@ -105,9 +105,9 @@ void  operator delete[](void* p) noexcept             { if (!p) return; UEAlloc&
 void  operator delete(void* p, size_t) noexcept       { operator delete(p); }
 void  operator delete[](void* p, size_t) noexcept     { operator delete[](p); }
 
-// Journal Output Log :
-//   FOutputDeviceRedirector* FOutputDeviceRedirector::Get()                           [Core 0xBB3F0]  (= GLog, non exporte)
-//   void FOutputDevice::Log(const FName& Category, ELogVerbosity::Type, const TCHAR*)  [Core 0x214B40] (non virtuelle)
+// Output Log:
+//   FOutputDeviceRedirector* FOutputDeviceRedirector::Get()                           [Core 0xBB3F0]  (= GLog, not exported)
+//   void FOutputDevice::Log(const FName& Category, ELogVerbosity::Type, const TCHAR*)  [Core 0x214B40] (non-virtual)
 //   FName::FName(const TCHAR*, EFindName, bool bSplitName)                             [Core 0x2533E0]
 typedef void* (*GetRedirector_t)();
 typedef void  (*OutputDeviceLogCat_t)(void* self, const void* category, int verbosity, const wchar_t* text);
@@ -115,7 +115,7 @@ typedef void* (*FNameCtorW_t)(void* self, const wchar_t* name, int findType, boo
 enum { ELogVerbosity_Warning = 3, ELogVerbosity_Log = 5 };
 enum { FNAME_Add = 1 };
 
-struct FNameRaw { int32_t ComparisonIndex, DisplayIndex, Number; };  // 12 octets (layouts.md)
+struct FNameRaw { int32_t ComparisonIndex, DisplayIndex, Number; };  // 12 bytes (layouts.md)
 
 static void EngineLog(int verbosity, const wchar_t* text)
 {
@@ -130,7 +130,7 @@ static void EngineLog(int verbosity, const wchar_t* text)
     if (redirector) logCat(redirector, &category, verbosity, text);
 }
 
-// Etat de l'editeur (lecture de pointeurs/bools : sans risque depuis n'importe quel thread)
+// Editor state (reading pointers/bools: safe from any thread)
 //   UEditorEngine* GEditor   [UnrealEd, data]     bool GIsRunning [Core, data]   bool GIsRequestingExit [Core, data]
 static bool EditorReady()
 {
@@ -145,8 +145,8 @@ static void* GEditorPtr()
     if (!p) p = (void**)Resolve(L"UE4Editor-UnrealEd.dll", "?GEditor@@3PEAVUEditorEngine@@EA");
     return p ? *p : nullptr;
 }
-// GWorld est un UWorldProxy (`?GWorld@@3VUWorldProxy@@A`, Engine) dont le 1er membre est `UWorld* World`
-// (source 4.5 : class UWorldProxy { UWorld* World; }). Non prouve en Ghidra -> utilise seulement si demande.
+// GWorld is a UWorldProxy (`?GWorld@@3VUWorldProxy@@A`, Engine) whose 1st member is `UWorld* World`
+// (4.5 source: class UWorldProxy { UWorld* World; }). Not proven in Ghidra -> used only on request.
 static void* GWorldPtr()
 {
     static void** p = nullptr;
@@ -155,24 +155,24 @@ static void* GWorldPtr()
 }
 
 // ---------------------------------------------------------------------------------------------
-// Acces objets (CoreUObject / UnrealEd) — signatures : refs\exports_utiles.md
+// Object access (CoreUObject / UnrealEd) - signatures: refs\exports_utiles.md
 // ---------------------------------------------------------------------------------------------
-static std::string JsonEscape(const std::string& s);   // defini plus bas (section JSON)
-static std::wstring Utf8ToWide(const std::string& s);  // idem
-struct FStringRaw { wchar_t* Data; int32_t Num; int32_t Max; };   // 16 octets (layouts.md)
+static std::string JsonEscape(const std::string& s);   // defined further down (JSON section)
+static std::wstring Utf8ToWide(const std::string& s);  // same
+struct FStringRaw { wchar_t* Data; int32_t Num; int32_t Max; };   // 16 bytes (layouts.md)
 static void* const ANY_PACKAGE = (void*)(intptr_t)-1;
 
 // UObject* StaticFindObject(UClass* Class, UObject* Outer, const TCHAR* Name, bool ExactClass)
 typedef void* (*StaticFindObject_t)(void* Class, void* Outer, const wchar_t* Name, bool ExactClass);
 // UObject* StaticLoadObject(UClass*, UObject* Outer, const TCHAR* Name, const TCHAR* Filename, uint32 LoadFlags, UPackageMap*, bool bAllowObjectReconciliation)
 typedef void* (*StaticLoadObject_t)(void* Class, void* Outer, const wchar_t* Name, const wchar_t* Filename, unsigned LoadFlags, void* Sandbox, bool bAllowReconcile);
-// FString UObjectBaseUtility::GetPathName(const UObject* StopOuter) const  -> this=rcx, retour cache=rdx, StopOuter=r8
+// FString UObjectBaseUtility::GetPathName(const UObject* StopOuter) const  -> this=rcx, hidden return=rdx, StopOuter=r8
 typedef FStringRaw* (*GetPathName_t)(const void* self, FStringRaw* out, const void* StopOuter);
 // FString UObjectBaseUtility::GetName() const
 typedef FStringRaw* (*GetName_t)(const void* self, FStringRaw* out);
 typedef void* (*GetClass_t)(const void* self);          // UClass* UObjectBase::GetClass() const  ([this+0x10])
 typedef int   (*GetFlags_t)(const void* self);          // EObjectFlags UObjectBase::GetFlags() const ([this+8])
-// bool UUnrealEdEngine::Exec(UWorld* InWorld, const TCHAR* Cmd, FOutputDevice& Ar)   (classe reelle de GEditor)
+// bool UUnrealEdEngine::Exec(UWorld* InWorld, const TCHAR* Cmd, FOutputDevice& Ar)   (real class of GEditor)
 typedef bool  (*EditorExec_t)(void* self, void* World, const wchar_t* Cmd, void* Ar);
 
 struct EngineApi {
@@ -183,7 +183,7 @@ struct EngineApi {
     GetClass_t         GetClass = nullptr;
     GetFlags_t         GetFlags = nullptr;
     EditorExec_t       EditorExec = nullptr;
-    void*              UObjectClass = nullptr;   // UClass* de UObject (cache)
+    void*              UObjectClass = nullptr;   // UClass* of UObject (cached)
     bool               ok = false;
     void Init() {
         if (ok) return;
@@ -195,7 +195,7 @@ struct EngineApi {
         GetFlags         = (GetFlags_t)Resolve(L"UE4Editor-CoreUObject.dll", "?GetFlags@UObjectBase@@QEBA?AW4EObjectFlags@@XZ");
         EditorExec       = (EditorExec_t)Resolve(L"UE4Editor-UnrealEd.dll", "?Exec@UUnrealEdEngine@@UEAA_NPEAVUWorld@@PEB_WAEAVFOutputDevice@@@Z");
         ok = StaticFindObject && StaticLoadObject && GetPathName && GetName && GetClass && GetFlags;
-        if (!ok) FileLog("EngineApi: resolution incomplete (find=%p load=%p path=%p name=%p class=%p flags=%p exec=%p)",
+        if (!ok) FileLog("EngineApi: incomplete resolution (find=%p load=%p path=%p name=%p class=%p flags=%p exec=%p)",
                          StaticFindObject, StaticLoadObject, GetPathName, GetName, GetClass, GetFlags, EditorExec);
         if (ok && !UObjectClass) UObjectClass = StaticFindObject(nullptr, ANY_PACKAGE, L"/Script/CoreUObject.Object", false);
     }
@@ -211,7 +211,7 @@ static std::string WideToUtf8(const wchar_t* w, int len)
     return s;
 }
 
-// Recupere le contenu d'une FString rendue par le moteur puis libere son buffer via FMemory::Free
+// Takes the content of an FString returned by the engine then frees its buffer via FMemory::Free
 static std::string TakeFString(FStringRaw& s)
 {
     std::string r = (s.Data && s.Num > 0) ? WideToUtf8(s.Data, s.Num - 1) : "";
@@ -237,8 +237,8 @@ static std::string ObjectInfoJson(void* obj)
          + ",\"flags\":" + std::to_string((unsigned)a.GetFlags(obj)) + ",\"ptr\":\"" + ptr + "\"}";
 }
 
-// FOutputDevice de capture : vtable reproduite (layouts.md : [0] dtor, [1] Serialize(Text,Verbosity,const FName&),
-// [2] Flush, [3] TearDown, [4] CanBeUsedOnAnyThread). Le moteur n'appelle que ces slots (Logf/Log -> slot 1).
+// Capture FOutputDevice: reproduced vtable (layouts.md: [0] dtor, [1] Serialize(Text,Verbosity,const FName&),
+// [2] Flush, [3] TearDown, [4] CanBeUsedOnAnyThread). The engine only calls these slots (Logf/Log -> slot 1).
 struct FCaptureDevice {
     void**       vtable;
     bool         bSuppressEventTag;        // +8  (layout FOutputDevice 4.5)
@@ -246,7 +246,7 @@ struct FCaptureDevice {
     std::string* out;
     size_t       lines;
     bool         mirror;
-    bool         keepVerbosity;   // phase 4 : prefixe chaque ligne de "<verbosite>\t" (capture des messages du compilateur)
+    bool         keepVerbosity;   // phase 4: prefixes each line with "<verbosity>\t" (captures compiler messages)
 };
 static void CD_Dtor(void*, unsigned) {}
 static void CD_Serialize(FCaptureDevice* self, const wchar_t* text, int verbosity, const void* /*category*/)
@@ -265,16 +265,16 @@ static void CD_TearDown(void*) {}
 static bool CD_CanBeUsedOnAnyThread(const void*) { return false; }
 static void* g_captureVtable[8] = {
     (void*)CD_Dtor, (void*)CD_Serialize, (void*)CD_Flush, (void*)CD_TearDown, (void*)CD_CanBeUsedOnAnyThread,
-    (void*)CD_Flush, (void*)CD_Flush, (void*)CD_Flush   // marge si un slot inattendu est appele
+    (void*)CD_Flush, (void*)CD_Flush, (void*)CD_Flush   // margin in case an unexpected slot is called
 };
 
 // ---------------------------------------------------------------------------------------------
-// Phase 3 : reflexion, sauvegarde, duplication, blueprints (signatures : refs\exports_utiles.md)
+// Phase 3: reflection, saving, duplication, blueprints (signatures: refs\exports_utiles.md)
 // ---------------------------------------------------------------------------------------------
-struct TSharedPtrRaw { void* Object; int32_t* Controller; };   // layouts.md (mode non thread-safe)
+struct TSharedPtrRaw { void* Object; int32_t* Controller; };   // layouts.md (non thread-safe mode)
 
 typedef void*          (*StaticClassFn_t)();
-typedef void*          (*FindPropertyByName_t)(const void* ustruct, const FNameRaw* name);                 // FName par valeur = pointeur
+typedef void*          (*FindPropertyByName_t)(const void* ustruct, const FNameRaw* name);                 // FName by value = pointer
 typedef const wchar_t* (*ImportText_t)(const void* prop, const wchar_t* buffer, void* data, int portFlags, void* owner, void* errorDevice);
 typedef bool           (*ExportText_InContainer_t)(const void* prop, int index, FStringRaw* out, const void* container, const void* delta, void* parent, int portFlags, void* rootScope);
 typedef int            (*PropInt_t)(const void* prop);
@@ -365,7 +365,7 @@ struct EngineApi3 {
             if (!*r.dst) { missing += std::string(r.sym) + " "; }
         }
         ok = missing.empty();
-        if (!ok) FileLog("EngineApi3: exports manquants : %s", missing.c_str());
+        if (!ok) FileLog("EngineApi3: missing exports: %s", missing.c_str());
     }
 };
 static EngineApi3& Api3() { static EngineApi3 a; return a; }
@@ -379,26 +379,26 @@ static bool MakeFName(const wchar_t* text, FNameRaw& out)
     return true;
 }
 
-// --- Liste blanche d'ecriture (securite) : seuls les packages sous l'une des racines de la liste peuvent etre
-// crees / dupliques / sauvegardes / modifies (graphs). Verifiee DANS la DLL, quel que soit l'appelant.
-// 2026-09-07 : la liste est LUE AU DEMARRAGE depuis le fichier DevKitApi_whitelist.txt place A COTE DE LA DLL
-// (une racine par ligne, '#' = commentaire, doit commencer par /Game/ et finit par '/'). Si le fichier manque ou ne
-// contient aucune racine valide, on retombe sur kDefaultWriteRoots ci-dessous (journalise). Plus besoin de rebuild
-// pour ajouter une racine : editer le fichier + relancer l'editeur.
+// --- Write whitelist (safety): only packages under one of the listed roots can be
+// created / duplicated / saved / modified (graphs). Checked INSIDE the DLL, whoever the caller is.
+// 2026-09-07: the list is READ AT STARTUP from the file DevKitApi_whitelist.txt placed NEXT TO THE DLL
+// (one root per line, '#' = comment, must start with /Game/ and end with '/'). If the file is missing or
+// contains no valid root, we fall back to kDefaultWriteRoots below (logged). No rebuild needed
+// to add a root: edit the file + restart the editor.
 static const char* const kDefaultWriteRoots[] = {
     "/Game/Mods/DevKitApiTest/",
 };
 static std::vector<std::string> g_writeRoots(std::begin(kDefaultWriteRoots), std::end(kDefaultWriteRoots));
 static std::string              g_whitelistSource = "defaults (compiled in)";
 static const wchar_t* kWhitelistFileName = L"DevKitApi_whitelist.txt";
-// /Game/ -> dossier Content du projet. Deduit de l'emplacement de la DLL :
+// /Game/ -> Content folder of the project. Derived from the DLL location:
 //   <DevKit>/Engine/Plugins/DevKitApi/Binaries/Win64/  ->  <DevKit>/Projects/ShooterGame/Content/
 static const wchar_t* ContentRoot()
 {
     static std::wstring root;
     if (root.empty()) {
         std::wstring d = DllDir();                       // .../Engine/Plugins/DevKitApi/Binaries/Win64/
-        for (int i = 0; i < 5 && !d.empty(); ++i) {      // remonte Win64, Binaries, DevKitApi, Plugins, Engine
+        for (int i = 0; i < 5 && !d.empty(); ++i) {      // goes up Win64, Binaries, DevKitApi, Plugins, Engine
             size_t slash = d.find_last_of(L"\\/", d.size() - 2);
             d = (slash == std::wstring::npos) ? L"" : d.substr(0, slash + 1);
         }
@@ -430,10 +430,10 @@ static bool IsWritablePackagePath(const std::string& pkg, std::string& why)
     return true;
 }
 
-// /Game/Mods/DevKitApiTest/Sub/Name -> <DevKit>\Projects\ShooterGame\Content\Mods\DevKitApiTest\Sub\Name.uasset (et cree les dossiers)
+// /Game/Mods/DevKitApiTest/Sub/Name -> <DevKit>\Projects\ShooterGame\Content\Mods\DevKitApiTest\Sub\Name.uasset (and creates the folders)
 static std::wstring PackageToFilename(const std::string& pkg, bool createDirs)
 {
-    std::wstring rel = Utf8ToWide(pkg.substr(6));   // apres "/Game/"
+    std::wstring rel = Utf8ToWide(pkg.substr(6));   // after "/Game/"
     for (wchar_t& ch : rel) if (ch == L'/') ch = L'\\';
     std::wstring full = std::wstring(ContentRoot()) + rel + L".uasset";
     if (createDirs) {
@@ -452,7 +452,7 @@ static std::string NameOf(const void* obj)
     FStringRaw tmp{}; Api().GetName(obj, &tmp); return TakeFString(tmp);
 }
 
-// Objet par chemin ; charge depuis le disque si absent et bLoad
+// Object by path; loaded from disk if absent and bLoad
 static void* ResolveObject(const std::string& path, bool bLoad)
 {
     std::wstring w = Utf8ToWide(path);
@@ -461,7 +461,7 @@ static void* ResolveObject(const std::string& path, bool bLoad)
     return obj;
 }
 
-// Propriete UPROPERTY d'un objet via la reflexion (jamais d'offset code en dur)
+// UPROPERTY of an object through reflection (never a hard-coded offset)
 struct PropInfo { void* prop = nullptr; int offset = 0; int size = 0; int arrayDim = 1; int elemSize = 0; std::string type; };
 static bool FindProp(void* obj, const std::string& name, PropInfo& out)
 {
@@ -472,18 +472,18 @@ static bool FindProp(void* obj, const std::string& name, PropInfo& out)
     if (!out.prop) return false;
     out.offset = a.GetOffset(out.prop);
     out.size = a.GetSize(out.prop);
-    out.arrayDim = *(int32_t*)((uint8_t*)out.prop + 0x40);   // UProperty::ArrayDim (layouts.md, prouve par GetSize)
+    out.arrayDim = *(int32_t*)((uint8_t*)out.prop + 0x40);   // UProperty::ArrayDim (layouts.md, proven by GetSize)
     out.elemSize = out.arrayDim > 0 ? out.size / out.arrayDim : out.size;
     if (void* pc = Api().GetClass(out.prop)) out.type = NameOf(pc);
     return true;
 }
-static void* ReadObjectProp(void* obj, const char* name)   // lit un UPROPERTY() UObject* (GeneratedClass, SimpleConstructionScript)
+static void* ReadObjectProp(void* obj, const char* name)   // reads a UPROPERTY() UObject* (GeneratedClass, SimpleConstructionScript)
 {
     PropInfo p; if (!FindProp(obj, name, p) || p.size != 8) return nullptr;
     return *(void**)((uint8_t*)obj + p.offset);
 }
 
-// Cible d'edition : UClass -> CDO ; UBlueprint -> CDO de GeneratedClass ; sinon l'objet lui-meme
+// Edit target: UClass -> CDO; UBlueprint -> CDO of GeneratedClass; otherwise the object itself
 static void* EditTarget(void* obj, bool wantCdo, std::string& note)
 {
     EngineApi3& a = Api3();
@@ -497,9 +497,9 @@ static void* EditTarget(void* obj, bool wantCdo, std::string& note)
     note = "object itself"; return obj;
 }
 
-// Notification Asset Registry : FModuleManager::GetModule("AssetRegistry") -> FAssetRegistryModule::Get() (slot 8, +0x40 :
-// 3 appelants lus dans AssetTools.dll) -> IAssetRegistry::AssetCreated (INDEX 26, +0xD0 : vtable FAssetRegistry a
-// AssetRegistry.dll RVA 0x55D80, fonction 0x22D80 = ensure("NewAsset") + IsAsset + GetOutermost + LongPackageNameToFilename).
+// Asset Registry notification: FModuleManager::GetModule("AssetRegistry") -> FAssetRegistryModule::Get() (slot 8, +0x40:
+// 3 callers read in AssetTools.dll) -> IAssetRegistry::AssetCreated (INDEX 26, +0xD0: FAssetRegistry vtable at
+// AssetRegistry.dll RVA 0x55D80, function 0x22D80 = ensure("NewAsset") + IsAsset + GetOutermost + LongPackageNameToFilename).
 static bool NotifyAssetCreated(void* obj, std::string& err)
 {
     EngineApi3& a = Api3();
@@ -512,7 +512,7 @@ static bool NotifyAssetCreated(void* obj, std::string& err)
     void** modVt = *(void***)sp.Object;
     typedef void* (*ModuleGet_t)(void*);
     void* registry = ((ModuleGet_t)modVt[8])(sp.Object);
-    if (sp.Controller) --sp.Controller[0];   // relache la copie du TSharedPtr (compteur non thread-safe, +0)
+    if (sp.Controller) --sp.Controller[0];   // releases the TSharedPtr copy (non thread-safe counter, +0)
     if (!registry) { err = "FAssetRegistryModule::Get() returned null"; return false; }
     void** regVt = *(void***)registry;
     typedef void (*AssetCreated_t)(void*, void*);
@@ -521,7 +521,7 @@ static bool NotifyAssetCreated(void* obj, std::string& err)
 }
 
 // ---------------------------------------------------------------------------------------------
-// Mini JSON (objets plats : chaines / nombres / bools) — suffisant pour le protocole v0
+// Mini JSON (flat objects: strings / numbers / bools) - enough for the v0 protocol
 // ---------------------------------------------------------------------------------------------
 struct JsonValue { std::string str; double num = 0; bool isNum = false, isBool = false, b = false; };
 typedef std::vector<std::pair<std::string, JsonValue>> JsonObject;
@@ -621,17 +621,17 @@ static std::wstring Utf8ToWide(const std::string& s)
 }
 
 // ---------------------------------------------------------------------------------------------
-// File de commandes -> thread principal (hook WH_GETMESSAGE + PostThreadMessage)
+// Command queue -> main thread (WH_GETMESSAGE hook + PostThreadMessage)
 // ---------------------------------------------------------------------------------------------
 struct Command {
-    std::string idJson;          // id renvoye tel quel ("1", "\"abc\"", ou "null")
+    std::string idJson;          // id sent back as is ("1", "\"abc\"", or "null")
     std::string cmd;
     JsonObject  args;
-    std::string reply;           // rempli par le thread principal
-    HANDLE      done = nullptr;  // event signale quand reply est prete
+    std::string reply;           // filled by the main thread
+    HANDLE      done = nullptr;  // event signaled when reply is ready
 };
 
-// g_hInstance : defini en tete de fichier (section journal)
+// g_hInstance: defined at the top of the file (log section)
 static DWORD                g_mainThreadId = 0;
 static HHOOK                g_hook = nullptr;
 static std::mutex           g_queueMutex;
@@ -639,7 +639,7 @@ static std::deque<Command*> g_queue;
 static std::atomic<bool>    g_running{ false };
 static std::atomic<bool>    g_draining{ false };
 
-// Charge DevKitApi_whitelist.txt (a cote de la DLL). Appele une fois dans StartupModule, AVANT le thread socket.
+// Loads DevKitApi_whitelist.txt (next to the DLL). Called once in StartupModule, BEFORE the socket thread.
 static void LoadWhitelistFile()
 {
     wchar_t dll[MAX_PATH] = {};
@@ -671,18 +671,18 @@ static void LoadWhitelistFile()
         if (!dup) roots.push_back(t);
     }
     fclose(f);
-    if (roots.empty()) { FileLog("whitelist: %ls sans racine valide -> defaults (%s)", path.c_str(), WriteRootsList().c_str()); return; }
+    if (roots.empty()) { FileLog("whitelist: %ls has no valid root -> defaults (%s)", path.c_str(), WriteRootsList().c_str()); return; }
     g_writeRoots = roots;
     char src[MAX_PATH * 2]; _snprintf_s(src, sizeof(src), _TRUNCATE, "file %ls", path.c_str());
     g_whitelistSource = src;
-    FileLog("whitelist: %d racine(s) depuis %ls : %s", (int)roots.size(), path.c_str(), WriteRootsList().c_str());
+    FileLog("whitelist: %d root(s) from %ls : %s", (int)roots.size(), path.c_str(), WriteRootsList().c_str());
 }
 static SOCKET               g_listenSock = INVALID_SOCKET;
 static std::thread          g_socketThread;
 static const UINT           WM_DEVKITAPI_WAKE = WM_USER + 1;
 static const unsigned short kPort = 9877;
 
-static std::string MakeReply(const std::string& idJson, bool ok, const std::string& payloadJson /* deja formate, sans accolades */)
+static std::string MakeReply(const std::string& idJson, bool ok, const std::string& payloadJson /* already formatted, without braces */)
 {
     std::string r = "{\"id\":" + idJson + ",\"ok\":" + (ok ? "true" : "false");
     if (!payloadJson.empty()) r += "," + payloadJson;
@@ -695,18 +695,18 @@ static bool ArgBool(const JsonObject& o, const char* key, bool def) { const Json
 static int  ArgInt(const JsonObject& o, const char* key, int def) { const JsonValue* v = JsonGet(o, key); return (v && v->isNum) ? (int)v->num : def; }
 static std::string ErrReply(const Command* c, const std::string& msg) { return MakeReply(c->idJson, false, "\"error\":" + JsonStr(msg)); }
 
-// Phase 4 (ecriture de graphs) : add_variable / remove_variable / add_function / remove_graph / paste_t3d / compile_blueprint
+// Phase 4 (graph writing): add_variable / remove_variable / add_function / remove_graph / paste_t3d / compile_blueprint
 #include "DevKitApi_Phase4.h"
 #include "DevKitApi_Landscape.h"   // new_map / save_level / create_landscape (2026-11-04)
-#include "DevKitApi_Unlock.h"      // unlock_bp : natives cachees -> BlueprintCallable / BlueprintVisible (2026-11-05)
-#include "DevKitApi_Call.h"        // call_function : appelle une UFunction sur un objet vivant (2026-11-22)
-#include "DevKitApi_Shot.h"        // screenshot : capture l'image du jeu en PIE (2026-11-22)
-#include "DevKitApi_Spy.h"         // spy_start / spy_read / spy_stop : espion des fonctions Blueprint (2026-11-22)
-#include "DevKitApi_NativeSpy.h"   // nspy_start / nspy_read / nspy_stop : espion du moteur, fonctions C++ du jeu (2026-11-22)
-#include "DevKitApi_Trace.h"       // trace_start / trace_read / trace_stop : traceur de graph noeud par noeud (2026-12-05)
+#include "DevKitApi_Unlock.h"      // unlock_bp: hidden natives -> BlueprintCallable / BlueprintVisible (2026-11-05)
+#include "DevKitApi_Call.h"        // call_function: calls a UFunction on a live object (2026-11-22)
+#include "DevKitApi_Shot.h"        // screenshot: captures the game image in PIE (2026-11-22)
+#include "DevKitApi_Spy.h"         // spy_start / spy_read / spy_stop: Blueprint function spy (2026-11-22)
+#include "DevKitApi_NativeSpy.h"   // nspy_start / nspy_read / nspy_stop: engine spy, game C++ functions (2026-11-22)
+#include "DevKitApi_Trace.h"       // trace_start / trace_read / trace_stop: node-by-node graph tracer (2026-12-05)
 
-// Execution d'une commande SUR LE THREAD PRINCIPAL. Aucun objet C++ a destructeur dans la fonction
-// SEH (contrainte /EHsc + __try) -> le corps C++ est dans ExecuteCommandBody, le __try dans un wrapper.
+// Executes a command ON THE MAIN THREAD. No C++ object with a destructor in the SEH
+// function (/EHsc + __try constraint) -> the C++ body is in ExecuteCommandBody, the __try in a wrapper.
 static void ExecuteCommandBody(Command* c)
 {
     if (Phase4Command(c)) return;
@@ -738,8 +738,8 @@ static void ExecuteCommandBody(Command* c)
         if (!editor || !EditorReady()) { c->reply = MakeReply(c->idJson, false, "\"error\":\"editor not ready\""); return; }
         const JsonValue* tl = JsonGet(c->args, "to_log");   bool toLog = tl && tl->isBool ? tl->b : true;
         const JsonValue* uw = JsonGet(c->args, "world");    bool useWorld = uw && uw->isBool ? uw->b : true;
-        // phase 4 : "world_path" = chemin d'un UWorld precis (ex. le monde PIE '/Game/Maps/UEDPIE_0_X.X') pour les commandes
-        // qui agissent sur un monde (ke * Event, summon...) — GWorld reste le monde editeur pendant un PIE.
+        // phase 4: "world_path" = path of a specific UWorld (e.g. the PIE world '/Game/Maps/UEDPIE_0_X.X') for commands
+        // that act on a world (ke * Event, summon...) - GWorld stays the editor world during a PIE.
         void* worldObj = nullptr;
         if (const JsonValue* wp = ArgStr(c->args, "world_path")) {
             worldObj = ResolveObject(wp->str, false);
@@ -749,9 +749,9 @@ static void ExecuteCommandBody(Command* c)
         FCaptureDevice dev{ g_captureVtable, false, true, &out, 0, toLog };
         std::wstring wcmd = Utf8ToWide(cv->str);
         FileLog("exec: %s", cv->str.c_str());
-        // ⚠️ Les corps exportes de UUnrealEdEngine::Exec / UEditorEngine::Exec / UEngine::Exec attendent `this` =
-        // sous-objet FExec (= objet + 0x38) et font `lea rcx,[this-0x38]` pour retrouver l'UEngine (capstone,
-        // UnrealEd RVA 0x2858B8 / 0x575A58, Engine 0xA0BBBA). Passer GEditor brut -> AV (constate 2026-09-03).
+        // WARNING: the exported bodies of UUnrealEdEngine::Exec / UEditorEngine::Exec / UEngine::Exec expect `this` =
+        // FExec sub-object (= object + 0x38) and do `lea rcx,[this-0x38]` to get back the UEngine (capstone,
+        // UnrealEd RVA 0x2858B8 / 0x575A58, Engine 0xA0BBBA). Passing raw GEditor -> AV (observed 2026-09-03).
         static const size_t kExecThisAdjust = 0x38;
         void* execThis = (void*)((uint8_t*)editor + kExecThisAdjust);
         bool handled = Api().EditorExec(execThis, worldObj ? worldObj : (useWorld ? GWorldPtr() : nullptr), wcmd.c_str(), &dev);
@@ -793,7 +793,7 @@ static void ExecuteCommandBody(Command* c)
     // ------------------------------------------------------------------ phase 3
     else if (c->cmd == "get_property" || c->cmd == "set_property") {
         // {"cmd":"get_property","object":"/Game/...X.X","property":"Name","index":0,"cdo":true}
-        // {"cmd":"set_property","object":...,"property":...,"value":"texte ImportText","index":0,"cdo":true}
+        // {"cmd":"set_property","object":...,"property":...,"value":"ImportText text","index":0,"cdo":true}
         Api().Init(); Api3().Init();
         if (!Api().ok || !Api3().ok) { c->reply = ErrReply(c, "exports not resolved: " + Api3().missing); return; }
         if (!EditorReady()) { c->reply = ErrReply(c, "editor not ready"); return; }
@@ -829,7 +829,7 @@ static void ExecuteCommandBody(Command* c)
             + ",\"value\":" + JsonStr(value) + (imported ? "" : ",\"error\":\"ImportText failed\"") + ",\"messages\":" + JsonStr(errText) + "}");
     }
     else if (c->cmd == "save_package") {
-        // {"cmd":"save_package","package":"/Game/Mods/DevKitApiTest/X"}  ou  {"asset":"/Game/Mods/DevKitApiTest/X.X"}
+        // {"cmd":"save_package","package":"/Game/Mods/DevKitApiTest/X"}  or  {"asset":"/Game/Mods/DevKitApiTest/X.X"}
         Api().Init(); Api3().Init();
         if (!Api().ok || !Api3().ok) { c->reply = ErrReply(c, "exports not resolved: " + Api3().missing); return; }
         if (!EditorReady() || !GEditorPtr()) { c->reply = ErrReply(c, "editor not ready"); return; }
@@ -848,7 +848,7 @@ static void ExecuteCommandBody(Command* c)
         std::string log; FCaptureDevice dev{ g_captureVtable, false, true, &log, 0, true };
         int64_t noTimeStamp = 0;   // FDateTime::MinValue() = 0 ticks
         FileLog("save_package: %s -> %S", pkgPath.c_str(), file.c_str());
-        // Base=null + RF_Standalone (0x2) = sauve tous les objets standalone du package ; SAVE_None ; pas de dialogue nom long
+        // Base=null + RF_Standalone (0x2) = saves all standalone objects of the package; SAVE_None; no long-name dialog
         bool saved = Api3().EditorSavePackage(GEditorPtr(), pkg, nullptr, 0x2, file.c_str(), &dev, nullptr, false, false, 0, nullptr, &noTimeStamp);
         WIN32_FILE_ATTRIBUTE_DATA fad{}; long long fsize = -1;
         if (GetFileAttributesExW(file.c_str(), GetFileExInfoStandard, &fad)) fsize = ((long long)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
@@ -911,7 +911,7 @@ static void ExecuteCommandBody(Command* c)
             + ",\"file\":" + JsonStr(WideToUtf8(PackageToFilename(kv->str, false).c_str(), (int)PackageToFilename(kv->str, false).size()))
             + ",\"asset_registry_notified\":" + (notified ? "true" : "false") + (notified ? "" : ",\"registry_error\":" + JsonStr(nerr)) + ",\"ms\":" + std::to_string(GetTickCount() - t0));
     }
-    // compile_blueprint : depuis la phase 4, traite dans DevKitApi_Phase4.h (Phase4Command, avec capture des messages)
+    // compile_blueprint: since phase 4, handled in DevKitApi_Phase4.h (Phase4Command, with message capture)
     else if (c->cmd == "add_component") {
         // {"cmd":"add_component","blueprint":"/Game/Mods/DevKitApiTest/BP_X.BP_X","component_class":"/Script/Engine.StaticMeshComponent","name":"Mesh"}
         Api().Init(); Api3().Init();
@@ -944,7 +944,7 @@ static void ExecuteCommandBody(Command* c)
 
 static int SehFilter(unsigned code, EXCEPTION_POINTERS* ep, Command* c)
 {
-    FileLog("EXCEPTION 0x%08X dans la commande '%s' (addr %p)", code, c->cmd.c_str(),
+    FileLog("EXCEPTION 0x%08X in command '%s' (addr %p)", code, c->cmd.c_str(),
             ep && ep->ExceptionRecord ? ep->ExceptionRecord->ExceptionAddress : nullptr);
     return EXCEPTION_EXECUTE_HANDLER;
 }
@@ -954,7 +954,7 @@ static void SetExceptionReply(Command* c)
     c->reply = MakeReply(c->idJson, false, "\"error\":\"exception during command\"");
 }
 
-// Pas d'objet C++ a destructeur ici (C2712) : tout est delegue.
+// No C++ object with a destructor here (C2712): everything is delegated.
 static void ExecuteCommandSEH(Command* c)
 {
     __try {
@@ -967,7 +967,7 @@ static void ExecuteCommandSEH(Command* c)
 
 static void DrainQueue()
 {
-    if (g_draining.exchange(true)) return;   // anti-reentrance (une commande peut pomper des messages)
+    if (g_draining.exchange(true)) return;   // reentrancy guard (a command can pump messages)
     for (;;) {
         Command* c = nullptr;
         { std::lock_guard<std::mutex> lk(g_queueMutex); if (!g_queue.empty()) { c = g_queue.front(); g_queue.pop_front(); } }
@@ -980,16 +980,16 @@ static void DrainQueue()
 
 static LRESULT CALLBACK HookProc(int code, WPARAM wParam, LPARAM lParam)
 {
-    if (code >= 0 && g_running) { AutoUnlockOnce(); DrainQueue(); }   // unlock_bp une fois l'editeur pret (2026-11-05)
+    if (code >= 0 && g_running) { AutoUnlockOnce(); DrainQueue(); }   // unlock_bp once the editor is ready (2026-11-05)
     return CallNextHookEx(g_hook, code, wParam, lParam);
 }
 
-// Thread socket : poste la commande et attend la reponse (timeout -> erreur, la commande reste en file
-// et sera quand meme executee ; on ne libere alors pas l'objet tout de suite).
+// Socket thread: posts the command and waits for the reply (timeout -> error, the command stays queued
+// and will still be executed; in that case the object is not freed right away).
 static std::string RunOnMainThread(const std::string& idJson, const std::string& cmd, const JsonObject& args)
 {
-    // Delai d'attente : "timeout_ms" dans la requete, sinon 600 s pour load_asset (un blueprint de dino
-    // charge des dizaines de dependances : >30 s constate sur Dodo_Character_BP), 30 s pour le reste.
+    // Wait time: "timeout_ms" in the request, otherwise 600 s for load_asset (a dino blueprint
+    // loads dozens of dependencies: >30 s observed on Dodo_Character_BP), 30 s for the rest.
     DWORD timeoutMs = (cmd == "load_asset" || cmd == "create_landscape" || cmd == "save_level" || cmd == "new_map") ? 600000 : 30000;
     if (const JsonValue* t = JsonGet(args, "timeout_ms")) if (t->isNum && t->num > 0) timeoutMs = (DWORD)t->num;
     Command* c = new Command();
@@ -1002,7 +1002,7 @@ static std::string RunOnMainThread(const std::string& idJson, const std::string&
     if (w == WAIT_OBJECT_0) {
         reply = c->reply; CloseHandle(c->done); delete c;
     } else {
-        // Toujours en file (thread principal bloque ?) : on la retire si possible, sinon fuite volontaire.
+        // Still queued (main thread blocked?): remove it if possible, otherwise leak on purpose.
         bool removed = false;
         { std::lock_guard<std::mutex> lk(g_queueMutex);
           for (auto it = g_queue.begin(); it != g_queue.end(); ++it) if (*it == c) { g_queue.erase(it); removed = true; break; } }
@@ -1025,7 +1025,7 @@ static std::string HandleLine(const std::string& line)
     if (!cmdv || cmdv->str.empty()) return MakeReply(idJson, false, "\"error\":\"missing cmd\"");
     const std::string& cmd = cmdv->str;
 
-    if (cmd == "ping") {   // repondu inline : ne lit que des globals (pas d'UObject)
+    if (cmd == "ping") {   // answered inline: only reads globals (no UObject)
         return MakeReply(idJson, true, std::string("\"result\":\"pong\",\"editor_ready\":") + (EditorReady() ? "true" : "false"));
     }
     return RunOnMainThread(idJson, cmd, o);
@@ -1043,7 +1043,7 @@ static void SocketThreadMain()
     if (bind(ls, (sockaddr*)&addr, sizeof(addr)) != 0) { FileLog("bind(127.0.0.1:%u) failed %d", kPort, WSAGetLastError()); closesocket(ls); WSACleanup(); return; }
     if (listen(ls, 4) != 0) { FileLog("listen failed %d", WSAGetLastError()); closesocket(ls); WSACleanup(); return; }
     g_listenSock = ls;
-    FileLog("socket en ecoute sur 127.0.0.1:%u", kPort);
+    FileLog("socket listening on 127.0.0.1:%u", kPort);
 
     while (g_running) {
         SOCKET cs = accept(ls, nullptr, nullptr);
@@ -1072,11 +1072,11 @@ static void SocketThreadMain()
     }
     closesocket(ls); g_listenSock = INVALID_SOCKET;
     WSACleanup();
-    FileLog("thread socket termine");
+    FileLog("socket thread finished");
 }
 
 // ---------------------------------------------------------------------------------------------
-// IModuleInterface — ordre des virtuelles verifie (layouts.md : Startup=1, Shutdown=4, AutoShutdown=6)
+// IModuleInterface - order of virtuals checked (layouts.md: Startup=1, Shutdown=4, AutoShutdown=6)
 // ---------------------------------------------------------------------------------------------
 class IModuleInterface {
 public:
@@ -1112,14 +1112,14 @@ public:
     void ShutdownModule() override
     {
         FileLog("ShutdownModule");
-        SpyShutdown();   // aucun pointeur Func ne doit rester vers la DLL (espion, 2026-11-22)
-        NSpyShutdown();  // aucun saut ne doit rester vers la DLL (espion du moteur, 2026-11-22)
-        TraceShutdown(); // aucune case de GNatives ne doit rester vers la DLL (traceur, 2026-12-05)
+        SpyShutdown();   // no Func pointer may still point into the DLL (spy, 2026-11-22)
+        NSpyShutdown();  // no jump may still point into the DLL (engine spy, 2026-11-22)
+        TraceShutdown(); // no GNatives slot may still point into the DLL (tracer, 2026-12-05)
         g_running = false;
-        if (g_listenSock != INVALID_SOCKET) closesocket(g_listenSock);   // debloque accept()
+        if (g_listenSock != INVALID_SOCKET) closesocket(g_listenSock);   // unblocks accept()
         if (g_socketThread.joinable()) g_socketThread.join();
         if (g_hook) { UnhookWindowsHookEx(g_hook); g_hook = nullptr; }
-        // Commandes restantes : on les libere (les clients ont deja eu leur timeout)
+        // Remaining commands: free them (the clients already got their timeout)
         std::lock_guard<std::mutex> lk(g_queueMutex);
         for (Command* c : g_queue) { CloseHandle(c->done); delete c; }
         g_queue.clear();

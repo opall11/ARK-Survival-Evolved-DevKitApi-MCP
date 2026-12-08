@@ -1,20 +1,20 @@
-// DevKitApi — phase 4 ECRITURE de graphs Blueprint (2026-09-04). Inclus par DevKitApi.cpp (une seule unite de
-// compilation), apres les helpers JSON/reflexion et avant ExecuteCommandBody.
+// DevKitApi - phase 4 WRITING of Blueprint graphs (2026-09-04). Included by DevKitApi.cpp (single translation
+// unit), after the JSON/reflection helpers and before ExecuteCommandBody.
 //
-// Commandes : add_variable, remove_variable, add_function, remove_graph, paste_t3d, compile_blueprint (avec messages).
-// Toutes les ecritures exigent que le package du Blueprint soit sous la liste blanche (IsWritablePackagePath).
+// Commands: add_variable, remove_variable, add_function, remove_graph, paste_t3d, compile_blueprint (with messages).
+// Every write requires the Blueprint's package to be under the whitelist (IsWritablePackagePath).
 //
-// Preuves (refs\exports_utiles.md §8 + refs\layouts.md) :
-//  - tous les symboles ci-dessous sont [EXPORT] (exports\UnrealEd.txt, BlueprintGraph.txt, Engine.txt, CoreUObject.txt, Core.txt)
-//  - index de vtable UEdGraphNode (lus dans la vtable exportee ??_7UEdGraphNode@@6B@ d'Engine.dll et re-verifies dans
-//    ??_7UK2Node_CallFunction@@6B@ de BlueprintGraph.dll, meme position) :
+// Evidence (refs\exports_utiles.md section 8 + refs\layouts.md):
+//  - all symbols below are [EXPORT] (exports\UnrealEd.txt, BlueprintGraph.txt, Engine.txt, CoreUObject.txt, Core.txt)
+//  - UEdGraphNode vtable indices (read in the exported vtable ??_7UEdGraphNode@@6B@ of Engine.dll and re-checked in
+//    ??_7UK2Node_CallFunction@@6B@ of BlueprintGraph.dll, same position):
 //        AllocateDefaultPins = 84, ReconstructNode = 86, CanPasteHere(graph,schema) = 88, PostPasteNode = 92, PostPlacedNewNode = 104
-//  - FEdGraphPinType construit UNIQUEMENT par reflexion (UScriptStruct /Script/Engine.EdGraphPin:EdGraphPinType :
+//  - FEdGraphPinType built ONLY through reflection (UScriptStruct /Script/Engine.EdGraphPin:EdGraphPinType:
 //    PinCategory, PinSubCategory, PinSubCategoryObject (weak), PinSubCategoryMemberReference, bIsArray, bIsReference,
-//    bIsWeakPointer, bIsConst — ce build Wildcard a bIsConst) : InitializeScriptStruct + ImportText par champ.
-//  - TSet<UEdGraphNode*> (sortie d'ImportNodesFromText) : on ne fait que LIRE Data(+0)/Num(+8) (TSparseArray -> TArray en tete,
-//    element TSetElement = {ptr, HashNextId, HashIndex} = 16 octets) puis on libere Data via FMemory::Free ; les buffers
-//    secondaires (bitarray +32, hash +64) ne sont liberes que si NumBits(+40) == Num (auto-verification du layout).
+//    bIsWeakPointer, bIsConst - this Wildcard build has bIsConst): InitializeScriptStruct + ImportText per field.
+//  - TSet<UEdGraphNode*> (output of ImportNodesFromText): we only READ Data(+0)/Num(+8) (TSparseArray -> TArray at the start,
+//    TSetElement element = {ptr, HashNextId, HashIndex} = 16 bytes) then free Data via FMemory::Free; the
+//    secondary buffers (bitarray +32, hash +64) are freed only if NumBits(+40) == Num (layout self-check).
 
 typedef void*     (*FMemoryRealloc_t)(void* ptr, size_t count, unsigned alignment);
 typedef void      (*FStringCtorN_t)(FStringRaw* self, int count, const wchar_t* src);
@@ -41,7 +41,7 @@ typedef void      (*GraphAddNode_t)(void* graph, void* node, bool bFromUI, bool 
 typedef void*     (*StaticConstructObject_t)(void* cls, void* outer, const FNameRaw* name, int flags, void* templ, bool bCopyTransients, void* instGraph);
 typedef void*     (*ClassOfW_t)(const wchar_t* pkg);   // GetPrivateStaticClass(const TCHAR*)
 typedef void*     (*NodeFindPin_t)(const void* node, const FStringRaw* pinName);          // UEdGraphNode::FindPin
-typedef bool      (*SchemaTryConnect_t)(const void* schema, void* a, void* b);            // UEdGraphSchema_K2::TryCreateConnection (virtuelle, classe exacte = K2 -> appel direct)
+typedef bool      (*SchemaTryConnect_t)(const void* schema, void* a, void* b);            // UEdGraphSchema_K2::TryCreateConnection (virtual, exact class = K2 -> direct call)
 typedef void      (*PinPin_t)(void* pin, void* other);                                    // UEdGraphPin::MakeLinkTo / BreakLinkTo
 typedef void      (*PinVoid_t)(void* pin);                                                // UEdGraphPin::BreakAllPinLinks
 
@@ -65,16 +65,16 @@ struct EngineApi4 {
     ClassOfW_t K2FunctionEntryClass = nullptr, K2FunctionResultClass = nullptr, K2CustomEventClass = nullptr, K2NodeClass = nullptr;
     NodeFindPin_t NodeFindPin = nullptr; SchemaTryConnect_t TryCreateConnection = nullptr;
     PinPin_t PinMakeLinkTo = nullptr, PinBreakLinkTo = nullptr; PinVoid_t PinBreakAllLinks = nullptr;
-    void (*TrySetDefaultValue)(const void* schema, void* pin, const FStringRaw* value) = nullptr;   // virtuelles K2, classe exacte -> appel direct
+    void (*TrySetDefaultValue)(const void* schema, void* pin, const FStringRaw* value) = nullptr;   // K2 virtuals, exact class -> direct call
     void (*TrySetDefaultObject)(const void* schema, void* pin, void* obj) = nullptr;
     // PIE : UEditorEngine::RequestPlaySession(bool bAtPlayerStart, TSharedPtr<ILevelViewport>, bool bSimulate, const FVector*, const FRotator*, int32 DestConsole=-1, bool bMobile)
     void (*RequestPlaySession)(void* editor, bool atPlayerStart, TSharedPtrRaw* viewport, bool simulate, const void* loc, const void* rot, int destConsole, bool mobile) = nullptr;
     void (*RequestEndPlayMap)(void* editor) = nullptr;
     void* (*GetFirstPlayerController)(const void* world) = nullptr;
-    // FString APlayerController::ConsoleCommand(const FString&, bool bWriteToLog) : virtuelle, mais AUCUNE surcharge native dans
-    // ShooterGame (exports) et un BP ne surcharge pas une virtuelle C++ -> l'export de base est l'unique implementation, appel direct.
+    // FString APlayerController::ConsoleCommand(const FString&, bool bWriteToLog): virtual, but NO native override in
+    // ShooterGame (exports) and a BP cannot override a C++ virtual -> the base export is the only implementation, direct call.
     FStringRaw* (*PCConsoleCommand)(void* pc, FStringRaw* out, const FStringRaw* cmd, bool bWriteToLog) = nullptr;
-    void* PinTypeStruct = nullptr;   // UScriptStruct FEdGraphPinType (trouve par chemin)
+    void* PinTypeStruct = nullptr;   // UScriptStruct FEdGraphPinType (found by path)
     bool ok = false; std::string missing;
     void Init() {
         if (ok || !missing.empty()) return;
@@ -132,7 +132,7 @@ struct EngineApi4 {
         };
         for (const R& r : tab) { *r.dst = (void*)Resolve(r.dll, r.sym); if (!*r.dst) missing += std::string(r.sym) + " "; }
         ok = missing.empty();
-        if (!ok) FileLog("EngineApi4: exports manquants : %s", missing.c_str());
+        if (!ok) FileLog("EngineApi4: missing exports: %s", missing.c_str());
     }
 };
 static EngineApi4& Api4() { static EngineApi4 a; return a; }
@@ -140,7 +140,7 @@ static EngineApi4& Api4() { static EngineApi4 a; return a; }
 enum { VT_AllocateDefaultPins = 84, VT_ReconstructNode = 86, VT_PostPasteNode = 92, VT_PostPlacedNewNode = 104 };
 static void CallVirtVoid(void* obj, int slot) { typedef void (*Fn)(void*); ((Fn)((*(void***)obj)[slot]))(obj); }
 
-struct TArrayRaw { void* Data; int32_t Num; int32_t Max; };   // layouts.md (16 octets)
+struct TArrayRaw { void* Data; int32_t Num; int32_t Max; };   // layouts.md (16 bytes)
 
 static bool TArrayPtrAdd(TArrayRaw* arr, void* elem)
 {
@@ -163,7 +163,7 @@ static bool P4Ready(Command* c)
     return true;
 }
 
-// Blueprint cible + liste blanche sur son package reel
+// Target Blueprint + whitelist check on its real package
 static void* P4Blueprint(Command* c, const char* key = "blueprint")
 {
     const JsonValue* bv = ArgStr(c->args, key);
@@ -176,7 +176,7 @@ static void* P4Blueprint(Command* c, const char* key = "blueprint")
     return bp;
 }
 
-// TArray<UObject*> UPROPERTY d'un objet (FunctionGraphs, UbergraphPages, Nodes...)
+// TArray<UObject*> UPROPERTY of an object (FunctionGraphs, UbergraphPages, Nodes...)
 static TArrayRaw* ObjArrayProp(void* obj, const char* name)
 {
     PropInfo p; if (!FindProp(obj, name, p) || p.size != 16) return nullptr;
@@ -190,7 +190,7 @@ static bool NameEqualsCI(const std::string& a, const std::string& b)
     return true;
 }
 
-// Graph d'un Blueprint par nom (UbergraphPages / FunctionGraphs / MacroGraphs / DelegateSignatureGraphs) ou par chemin objet complet
+// Graph of a Blueprint by name (UbergraphPages / FunctionGraphs / MacroGraphs / DelegateSignatureGraphs) or by full object path
 static void* FindGraph(void* bp, const std::string& nameOrPath, std::string& kind)
 {
     if (nameOrPath.find('.') != std::string::npos || nameOrPath.find(':') != std::string::npos) {
@@ -210,8 +210,8 @@ static void* FindGraph(void* bp, const std::string& nameOrPath, std::string& kin
     return nullptr;
 }
 
-// FEdGraphPinType construit par reflexion. Champs JSON : category (bool/byte/int/float/double/string/name/text/object/class/struct/
-// exec/wildcard/interface), sub_category (ex. "self"), sub_object (chemin de classe/struct, charge si besoin), is_array, is_reference, is_const.
+// FEdGraphPinType built through reflection. JSON fields: category (bool/byte/int/float/double/string/name/text/object/class/struct/
+// exec/wildcard/interface), sub_category (e.g. "self"), sub_object (class/struct path, loaded if needed), is_array, is_reference, is_const.
 struct PinTypeBuf {
     uint8_t* data = nullptr; int size = 0; void* sstruct = nullptr;
     ~PinTypeBuf() { if (data) { if (sstruct) Api4().DestroyScriptStruct(sstruct, data, 1); delete[] data; } }
@@ -256,7 +256,7 @@ static bool BuildPinType(const JsonObject& o, const char* prefix, void* owner, P
     return true;
 }
 
-// FString temporaire (buffer FMemory) pour passer une const FString& au moteur
+// Temporary FString (FMemory buffer) to pass a const FString& to the engine
 struct FStringTmp {
     FStringRaw s{};
     explicit FStringTmp(const std::string& utf8) { std::wstring w = Utf8ToWide(utf8); Api4().FStringCtorN(&s, (int)w.size(), w.c_str()); }
@@ -265,7 +265,7 @@ struct FStringTmp {
 
 static std::string JsonBool(bool b) { return b ? "true" : "false"; }
 
-// Premier noeud du graph d'une classe donnee (ex. K2Node_FunctionEntry / K2Node_FunctionResult)
+// First node of the graph of a given class (e.g. K2Node_FunctionEntry / K2Node_FunctionResult)
 static void* FindNodeOfClass(void* graph, void* cls)
 {
     TArrayRaw* nodes = ObjArrayProp(graph, "Nodes");
@@ -279,11 +279,11 @@ static int  GetIntProp(void* obj, const char* name, int def) { PropInfo p; retur
 static std::string GetStrProp(void* obj, const char* name) { PropInfo p; if (!FindProp(obj, name, p) || p.size != 16) return ""; FStringRaw* s = (FStringRaw*)((uint8_t*)obj + p.offset); return (s->Data && s->Num > 0) ? WideToUtf8(s->Data, s->Num - 1) : ""; }
 static std::string ExportProp(void* obj, const char* name) { PropInfo p; if (!FindProp(obj, name, p)) return ""; FStringRaw out{}; Api3().ExportText_InContainer(p.prop, 0, &out, obj, nullptr, obj, 0, nullptr); return TakeFString(out); }
 
-// Noeud d'un graph par nom d'objet (ex. "K2Node_CallFunction_12") ; pin par PinName ("then", "ReturnValue")
+// Graph node by object name (e.g. "K2Node_CallFunction_12"); pin by PinName ("then", "ReturnValue")
 static void* FindNodeByName(void* graph, const std::string& name) { void* n = Api().StaticFindObject(nullptr, graph, Utf8ToWide(name).c_str(), false); return n; }
 static void* FindPinByName(void* node, const std::string& pinName) { FStringTmp s(pinName); return Api4().NodeFindPin(node, &s.s); }
 
-// JSON d'un noeud : nom, classe, pins (nom, direction, type, nb de liens)
+// JSON of a node: name, class, pins (name, direction, type, number of links)
 static std::string NodeJson(void* n)
 {
     std::string pinsJ;
@@ -301,7 +301,7 @@ static std::string NodeJson(void* n)
          + ",\"y\":" + std::to_string(GetIntProp(n, "NodePosY", 0)) + ",\"pins\":[" + pinsJ + "]}";
 }
 
-// Noeud cree "a la FGraphNodeCreator" : NewObject(outer=graph, RF_Transactional) + AddNode + CreateNewGuid + PostPlacedNewNode + AllocateDefaultPins
+// Node created "the FGraphNodeCreator way": NewObject(outer=graph, RF_Transactional) + AddNode + CreateNewGuid + PostPlacedNewNode + AllocateDefaultPins
 static void* CreateNodeInGraph(void* graph, void* nodeClass)
 {
     FNameRaw none{ 0, 0, 0 };
@@ -314,8 +314,8 @@ static void* CreateNodeInGraph(void* graph, void* nodeClass)
     return node;
 }
 
-// Pins utilisateur (entree/sortie de fonction) : "inputs"/"outputs" = JSON "name:type;name:type" (type = category[:sub_object][!array][&ref])
-// -> pour rester dans le mini-JSON plat, chaque pin est passee en objet plat prefixe : in0_name, in0_category, in0_sub_object, in0_is_array...
+// User pins (function input/output): "inputs"/"outputs" = JSON "name:type;name:type" (type = category[:sub_object][!array][&ref])
+// -> to stay within the flat mini-JSON, each pin is passed as prefixed flat fields: in0_name, in0_category, in0_sub_object, in0_is_array...
 static int AddUserPins(void* node, const JsonObject& o, const char* prefix, void* owner, std::vector<std::string>& created, std::string& err)
 {
     int n = 0;
@@ -353,7 +353,7 @@ static bool Phase4Command(Command* c)
         if (!added) { c->reply = ErrReply(c, "AddMemberVariable returned false (name invalid or already used by a parent ?)"); return true; }
         uint64_t* pf = Api4().GetVarPropertyFlags(bp, &fn);
         uint64_t before = pf ? *pf : 0;
-        // CPF_Net = 0x20, CPF_RepNotify = 0x100000000 (ObjectBase.h 4.5 ; CPF_Net confirme sur les variables repliquees de S+)
+        // CPF_Net = 0x20, CPF_RepNotify = 0x100000000 (ObjectBase.h 4.5; CPF_Net confirmed on the replicated variables of S+)
         if (pf && ArgBool(c->args, "replicated", false)) *pf |= 0x20ull;
         if (const JsonValue* rn = ArgStr(c->args, "rep_notify")) {
             FNameRaw rnf; MakeFName(Utf8ToWide(rn->str).c_str(), rnf);
@@ -388,15 +388,15 @@ static bool Phase4Command(Command* c)
     }
     if (c->cmd == "add_function") {
         // {"cmd":"add_function","blueprint":P,"name":N,"override":false,"in0_name":..,"in0_category":..,"out0_name":..,"out0_category":..}
-        // override=true : N doit etre une fonction (BlueprintImplementableEvent/NativeEvent avec sortie) de la classe parente ->
-        // graph de surcharge avec entree+sortie generees depuis la UFunction (pins in/out ignores).
+        // override=true: N must be a function (BlueprintImplementableEvent/NativeEvent with output) of the parent class ->
+        // override graph with entry+result generated from the UFunction (in/out pins ignored).
         if (!P4Ready(c)) return true;
         void* bp = P4Blueprint(c); if (!bp) return true;
         const JsonValue* nv = ArgStr(c->args, "name"); if (!nv) { c->reply = ErrReply(c, "missing name"); return true; }
         bool over = ArgBool(c->args, "override", false);
         FNameRaw fn; MakeFName(Utf8ToWide(nv->str).c_str(), fn);
-        // Surcharge : le nom existe forcement chez le parent -> IsGraphNameUnique dit non (constate 2026-09-04) ; on verifie
-        // seulement qu'aucun graph du Blueprint ne porte deja ce nom (= deja surchargee).
+        // Override: the name necessarily exists on the parent -> IsGraphNameUnique says no (observed 2026-09-04); we only
+        // check that no graph of the Blueprint already has this name (= already overridden).
         std::string existingKind;
         if (over ? (FindGraph(bp, nv->str, existingKind) != nullptr) : !Api4().IsGraphNameUnique(bp, &fn)) {
             c->reply = ErrReply(c, over ? "function already overridden in blueprint (graph exists): " + nv->str : "graph name not unique in blueprint: " + nv->str); return true;
@@ -412,17 +412,17 @@ static bool Phase4Command(Command* c)
         if (!graph) { c->reply = ErrReply(c, "CreateNewGraph returned null"); return true; }
         TArrayRaw* fg = ObjArrayProp(bp, "FunctionGraphs");
         if (!fg || !TArrayPtrAdd(fg, graph)) { c->reply = ErrReply(c, "cannot append to Blueprint.FunctionGraphs"); return true; }
-        // == FBlueprintEditorUtils::AddFunctionGraph<T>(bp, graph, bIsUserCreated=!override, SignatureFromObject) (template non exporte, reproduit)
+        // == FBlueprintEditorUtils::AddFunctionGraph<T>(bp, graph, bIsUserCreated=!override, SignatureFromObject) (template not exported, reproduced)
         Api4().ValidateBlueprintChildVariables(bp, &fn);
         void* schema = Api3().GetDefaultObject(Api4().K2SchemaClass(), true);
         if (!schema) { c->reply = ErrReply(c, "K2 schema CDO null"); return true; }
-        // Surcharge : passer la CLASSE proprietaire (voie ImplementFunction de l'editeur) -> l'entree ET la sortie recoivent
-        // SignatureClass=<classe> + SignatureName (comme les T3D S+). La surcharge UFunction* laisse SignatureClass=NULL et le
-        // compilateur repond "The function name in node X is already used" (constate 2026-09-04).
+        // Override: pass the owning CLASS (the editor's ImplementFunction path) -> both entry AND result get
+        // SignatureClass=<class> + SignatureName (like the S+ T3D). The UFunction* overload leaves SignatureClass=NULL and the
+        // compiler answers "The function name in node X is already used" (observed 2026-09-04).
         if (over) Api4().CreateTerminatorsClass(schema, graph, Api3().GetOuterObj(func));
         else {
             Api4().CreateTerminatorsClass(schema, graph, nullptr);
-            Api4().AddExtraFunctionFlags(schema, graph, 0x04000000 | 0x08000000 | 0x200);   // FUNC_BlueprintCallable | FUNC_BlueprintEvent | FUNC_Public (= ExtraFlags 201457664 lu dans les T3D S+)
+            Api4().AddExtraFunctionFlags(schema, graph, 0x04000000 | 0x08000000 | 0x200);   // FUNC_BlueprintCallable | FUNC_BlueprintEvent | FUNC_Public (= ExtraFlags 201457664 read in the S+ T3D)
             Api4().MarkFunctionEntryAsEditable(schema, graph, true);
         }
         Api4().MarkBlueprintAsStructurallyModified(bp);
@@ -460,7 +460,7 @@ static bool Phase4Command(Command* c)
         return true;
     }
     if (c->cmd == "paste_t3d") {
-        // {"cmd":"paste_t3d","blueprint":P,"graph":"EventGraph"|"MaFonction"|chemin,"t3d":"Begin Object Class=K2Node_... End Object ...",
+        // {"cmd":"paste_t3d","blueprint":P,"graph":"EventGraph"|"MyFunction"|path,"t3d":"Begin Object Class=K2Node_... End Object ...",
         //  "reconstruct":true,"offset_x":0,"offset_y":0}
         if (!P4Ready(c)) return true;
         void* bp = P4Blueprint(c); if (!bp) return true;
@@ -468,7 +468,7 @@ static bool Phase4Command(Command* c)
         if (!gv || !tv) { c->reply = ErrReply(c, "missing graph or t3d"); return true; }
         std::string kind; void* graph = FindGraph(bp, gv->str, kind);
         if (!graph) { c->reply = ErrReply(c, "graph not found: " + gv->str); return true; }
-        // Pre-controle : blocs de premier niveau = noeuds (pas de wrapper EdGraph), noms non deja pris dans le graph
+        // Pre-check: top-level blocks = nodes (no EdGraph wrapper), names not already taken in the graph
         {
             std::string t = tv->str; size_t pos = 0; int top = 0;
             while (pos < t.size()) {
@@ -486,7 +486,7 @@ static bool Phase4Command(Command* c)
         std::string log; FCaptureDevice dev{ g_captureVtable, false, true, &log, 0, false };
         void* redirector = Api4().GetRedirector();
         FStringTmp text(tv->str);
-        uint8_t setBuf[256]; memset(setBuf, 0, sizeof(setBuf));   // TSet<UEdGraphNode*> vide (zero-init valide, cf. en-tete)
+        uint8_t setBuf[256]; memset(setBuf, 0, sizeof(setBuf));   // empty TSet<UEdGraphNode*> (zero-init is valid, see header)
         if (redirector) Api4().AddOutputDevice(redirector, &dev);
         Api4().ImportNodesFromText(graph, &text.s, setBuf);
         if (redirector) Api4().RemoveOutputDevice(redirector, &dev);
@@ -505,7 +505,7 @@ static bool Phase4Command(Command* c)
             nodesJ += (nodesJ.empty() ? "" : ",") + std::string("{\"name\":") + JsonStr(NameOf(n)) + ",\"class\":" + JsonStr(NameOf(Api().GetClass(n)))
                     + ",\"pins\":" + std::to_string(pins ? pins->Num : -1) + "}";
         }
-        // liberation du TSet (Data toujours ; buffers secondaires seulement si le layout s'auto-verifie : NumBits == Num)
+        // freeing the TSet (Data always; secondary buffers only if the layout self-check passes: NumBits == Num)
         int32_t numBits = *(int32_t*)(setBuf + 40);
         if (elems->Data) Alloc().Free(elems->Data);
         if (numBits == elems->Num && elems->Num > 0) {
@@ -517,13 +517,13 @@ static bool Phase4Command(Command* c)
         Api4().MarkBlueprintAsStructurallyModified(bp);
         Api3().MarkPackageDirty(bp);
         if (log.size() > 8000) log.resize(8000);
-        FileLog("paste_t3d: %s/%s += %zu noeuds (%zu car. t3d, reconstruct=%d)", PathNameOf(bp).c_str(), gv->str.c_str(), nodes.size(), tv->str.size(), reconstruct);
+        FileLog("paste_t3d: %s/%s += %zu nodes (%zu t3d chars, reconstruct=%d)", PathNameOf(bp).c_str(), gv->str.c_str(), nodes.size(), tv->str.size(), reconstruct);
         c->reply = MakeReply(c->idJson, true, "\"result\":{\"graph\":" + JsonStr(PathNameOf(graph)) + ",\"count\":" + std::to_string(nodes.size())
             + ",\"nodes\":[" + nodesJ + "],\"import_log\":" + JsonStr(log) + "}");
         return true;
     }
     if (c->cmd == "list_nodes") {
-        // {"cmd":"list_nodes","blueprint":P,"graph":"EventGraph"}  (lecture seule, pas de liste blanche)
+        // {"cmd":"list_nodes","blueprint":P,"graph":"EventGraph"}  (read only, no whitelist)
         if (!P4Ready(c)) return true;
         const JsonValue* bv = ArgStr(c->args, "blueprint"); const JsonValue* gv = ArgStr(c->args, "graph");
         if (!bv || !gv) { c->reply = ErrReply(c, "missing blueprint or graph"); return true; }
@@ -539,7 +539,7 @@ static bool Phase4Command(Command* c)
     }
     if (c->cmd == "link_pins") {
         // {"cmd":"link_pins","blueprint":P,"graph":G,"from":"K2Node_FunctionEntry_0","from_pin":"then","to":"K2Node_CallFunction_1","to_pin":"execute","force":false}
-        // TryCreateConnection (schema K2 : validation des types, casse un lien exec existant) ; force=true -> MakeLinkTo sans validation
+        // TryCreateConnection (K2 schema: type validation, breaks an existing exec link); force=true -> MakeLinkTo without validation
         if (!P4Ready(c)) return true;
         void* bp = P4Blueprint(c); if (!bp) return true;
         const JsonValue* gv = ArgStr(c->args, "graph"); const JsonValue* fa = ArgStr(c->args, "from"); const JsonValue* fp = ArgStr(c->args, "from_pin");
@@ -560,11 +560,11 @@ static bool Phase4Command(Command* c)
         Api4().NotifyGraphChanged(graph); Api3().MarkPackageDirty(bp);
         FileLog("link_pins: %s.%s -> %s.%s : %d", fa->str.c_str(), fp->str.c_str(), ta->str.c_str(), tp->str.c_str(), linked);
         c->reply = MakeReply(c->idJson, linked, "\"result\":{\"linked\":" + JsonBool(linked) + ",\"from_links\":" + std::to_string(la ? la->Num : -1)
-            + (linked ? "" : ",\"error\":\"TryCreateConnection refused (types incompatibles ?) ; force=true pour MakeLinkTo\"") + "}");
+            + (linked ? "" : ",\"error\":\"TryCreateConnection refused (incompatible types?); force=true for MakeLinkTo\"") + "}");
         return true;
     }
     if (c->cmd == "set_pin_default") {
-        // {"cmd":"set_pin_default","blueprint":P,"graph":G,"node":"K2Node_FunctionResult_0","pin":"ReturnValue","value":"true"} ou "object":"/Game/...X_C"
+        // {"cmd":"set_pin_default","blueprint":P,"graph":G,"node":"K2Node_FunctionResult_0","pin":"ReturnValue","value":"true"} or "object":"/Game/...X_C"
         if (!P4Ready(c)) return true;
         void* bp = P4Blueprint(c); if (!bp) return true;
         const JsonValue* gv = ArgStr(c->args, "graph"); const JsonValue* nv = ArgStr(c->args, "node"); const JsonValue* pv = ArgStr(c->args, "pin");
@@ -588,21 +588,21 @@ static bool Phase4Command(Command* c)
         return true;
     }
     if (c->cmd == "pie_start" || c->cmd == "pie_stop") {
-        // {"cmd":"pie_start","at_player_start":true,"simulate":false} : demande une session PIE sur la map ouverte (traitee au tick
-        // suivant par StartQueuedPlayMapRequest, nouvelle fenetre). {"cmd":"pie_stop"} : RequestEndPlayMap.
+        // {"cmd":"pie_start","at_player_start":true,"simulate":false}: requests a PIE session on the open map (handled on the next
+        // tick by StartQueuedPlayMapRequest, new window). {"cmd":"pie_stop"}: RequestEndPlayMap.
         if (!P4Ready(c)) return true;
         void* editor = GEditorPtr(); if (!editor) { c->reply = ErrReply(c, "GEditor null"); return true; }
         if (c->cmd == "pie_start") {
             TSharedPtrRaw noViewport{ nullptr, nullptr };
             Api4().RequestPlaySession(editor, ArgBool(c->args, "at_player_start", true), &noViewport, ArgBool(c->args, "simulate", false), nullptr, nullptr, -1, false);
-            FileLog("pie_start demande");
-        } else { Api4().RequestEndPlayMap(editor); FileLog("pie_stop demande"); }
+            FileLog("pie_start requested");
+        } else { Api4().RequestEndPlayMap(editor); FileLog("pie_stop requested"); }
         c->reply = MakeReply(c->idJson, true, "\"result\":\"requested\"");
         return true;
     }
     if (c->cmd == "console_command") {
-        // {"cmd":"console_command","world_path":"/Game/Maps/UEDPIE_0_X.X","command":"cheat summon Y_C"} -> commande console du 1er PlayerController
-        // du monde (= ce que tape le joueur dans la console PIE : prefixe 'cheat' d'ARK compris). Renvoie la sortie FString.
+        // {"cmd":"console_command","world_path":"/Game/Maps/UEDPIE_0_X.X","command":"cheat summon Y_C"} -> console command of the world's 1st PlayerController
+        // (= what the player types in the PIE console, ARK's 'cheat' prefix included). Returns the FString output.
         if (!P4Ready(c)) return true;
         const JsonValue* wv = ArgStr(c->args, "world_path"); const JsonValue* cv = ArgStr(c->args, "command");
         if (!wv || !cv) { c->reply = ErrReply(c, "missing world_path or command"); return true; }
@@ -618,7 +618,7 @@ static bool Phase4Command(Command* c)
         return true;
     }
     if (c->cmd == "compile_blueprint") {
-        // {"cmd":"compile_blueprint","blueprint":P}  -> statut + messages du compilateur (LogBlueprint "[compiler X] ..." captures via AddOutputDevice)
+        // {"cmd":"compile_blueprint","blueprint":P}  -> status + compiler messages (LogBlueprint "[compiler X] ..." captured via AddOutputDevice)
         if (!P4Ready(c)) return true;
         const JsonValue* bv = ArgStr(c->args, "blueprint");
         if (!bv) { c->reply = ErrReply(c, "missing blueprint"); return true; }
@@ -635,7 +635,7 @@ static bool Phase4Command(Command* c)
         PropInfo st; int status = -1;
         if (FindProp(bp, "Status", st) && st.size == 1) status = *((uint8_t*)bp + st.offset);
         static const char* kStatus[] = { "Unknown", "Dirty", "Error", "UpToDate", "BeingCreated", "UpToDateWithWarnings" };
-        // lignes capturees : "<verbosite>\t<texte>" ; on garde erreurs/avertissements + tout ce qui vient du compilateur
+        // captured lines: "<verbosity>\t<text>"; we keep errors/warnings + everything coming from the compiler
         std::string msgs; int nErr = 0, nWarn = 0; size_t pos = 0;
         while (pos < log.size()) {
             size_t nl = log.find('\n', pos); if (nl == std::string::npos) nl = log.size();
@@ -650,7 +650,7 @@ static bool Phase4Command(Command* c)
             }
         }
         void* gen = ReadObjectProp(bp, "GeneratedClass");
-        FileLog("compile_blueprint: %s -> status %d, %d erreurs, %d avertissements (%lu ms)", bv->str.c_str(), status, nErr, nWarn, GetTickCount() - t0);
+        FileLog("compile_blueprint: %s -> status %d, %d errors, %d warnings (%lu ms)", bv->str.c_str(), status, nErr, nWarn, GetTickCount() - t0);
         c->reply = MakeReply(c->idJson, true, "\"result\":{\"blueprint\":" + JsonStr(PathNameOf(bp)) + ",\"status\":" + std::to_string(status)
             + ",\"status_name\":" + JsonStr(status >= 0 && status <= 5 ? kStatus[status] : "?") + ",\"generated_class\":" + JsonStr(gen ? PathNameOf(gen) : "")
             + ",\"errors\":" + std::to_string(nErr) + ",\"warnings\":" + std::to_string(nWarn) + ",\"messages\":[" + msgs + "]"

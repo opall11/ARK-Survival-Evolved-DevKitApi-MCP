@@ -1,20 +1,20 @@
-; DevKitApi_NativeStubs.asm - relais d'entree de l'« espion du moteur » (2026-11-22). Assemble par ml64.
+; DevKitApi_NativeStubs.asm - entry relays of the "engine spy" (2026-11-22). Assembled by ml64.
 ;
-; Une fonction C++ espionnee est detournee (Detours) vers UN des 1024 relais ci-dessous. Chaque relais fait 10 octets :
-;     push <numero>          (68 id)
+; A spied C++ function is redirected (Detours) to ONE of the 1024 relays below. Each relay is 10 bytes:
+;     push <number>          (68 id)
 ;     jmp  nspy_common       (E9 rel32)
-; nspy_common sauve TOUS les registres volatils (rax rcx rdx r8 r9 r10 r11 + xmm0..xmm5), appelle NSpyEnter(numero, registres,
-; adresse de l'adresse de retour), remet tout a l'identique puis saute au « tremplin » de la fonction (g_nspy_tramp[numero]) :
-; la fonction d'origine s'execute comme si de rien n'etait, avec ses arguments (registres ET pile) intacts.
+; nspy_common saves ALL volatile registers (rax rcx rdx r8 r9 r10 r11 + xmm0..xmm5), calls NSpyEnter(number, registers,
+; address of the return address), restores everything exactly then jumps to the "trampoline" of the function (g_nspy_tramp[number]):
+; the original function runs as if nothing had happened, with its arguments (registers AND stack) intact.
 ;
-; Pile a l'entree d'un relais : rsp = 8 (mod 16), [rsp] = adresse de retour de l'appelant. Apres le push : rsp = 0 (mod 16).
-; nspy_common reserve 0C0h : 20h (zone d'ombre de l'appel) + 40h (7 registres entiers + 8 o de bourrage) + 60h (6 xmm, alignes).
-;     [rsp+0C0h] = numero pousse par le relais       [rsp+0C8h] = adresse de retour de l'appelant
-; Infos de deroulement (.allocstack 0C8h = nos 0C0h + les 8 o du push) : RtlCaptureStackBackTrace appele depuis NSpyEnter
-; remonte donc proprement jusqu'a l'appelant de la fonction espionnee.
-; Sortie : on ecrit l'adresse du tremplin a la place du numero puis `ret` -> saut sans abimer un seul registre.
-; nspy_win_begin..nspy_win_end = fenetre ou l'adresse du tremplin est deja lue : au RETRAIT des hooks, aucun fil ne doit s'y
-; trouver (le tremplin est efface par Detours) ; NativeSpyCore laisse sortir les fils qui y sont avant de retirer.
+; Stack on entry of a relay: rsp = 8 (mod 16), [rsp] = return address of the caller. After the push: rsp = 0 (mod 16).
+; nspy_common reserves 0C0h: 20h (shadow space of the call) + 40h (7 integer registers + 8 bytes of padding) + 60h (6 xmm, aligned).
+;     [rsp+0C0h] = number pushed by the relay       [rsp+0C8h] = return address of the caller
+; Unwind info (.allocstack 0C8h = our 0C0h + the 8 bytes of the push): RtlCaptureStackBackTrace called from NSpyEnter
+; therefore walks back cleanly to the caller of the spied function.
+; Exit: we write the trampoline address in place of the number then `ret` -> jump without damaging a single register.
+; nspy_win_begin..nspy_win_end = window where the trampoline address is already read: on hook REMOVAL, no thread may
+; be in it (the trampoline is erased by Detours); NativeSpyCore lets the threads inside it leave before removing.
 
 EXTERN  NSpyEnter:PROC
 EXTERN  g_nspy_tramp:QWORD
@@ -43,15 +43,15 @@ nspy_common PROC FRAME
         movaps  xmmword ptr [rsp+90h], xmm3
         movaps  xmmword ptr [rsp+0A0h], xmm4
         movaps  xmmword ptr [rsp+0B0h], xmm5
-        mov     rcx, [rsp+0C0h]                 ; numero du relais
-        lea     rdx, [rsp+20h]                  ; registres sauves
-        lea     r8,  [rsp+0C8h]                 ; ou se trouve l'adresse de retour de l'appelant
+        mov     rcx, [rsp+0C0h]                 ; relay number
+        lea     rdx, [rsp+20h]                  ; saved registers
+        lea     r8,  [rsp+0C8h]                 ; where the return address of the caller is
         call    NSpyEnter
         mov     rax, [rsp+0C0h]
         lea     r11, g_nspy_tramp
-        mov     rax, [r11+rax*8]                ; tremplin (= la fonction d'origine si le hook vient d'etre retire)
+        mov     rax, [r11+rax*8]                ; trampoline (= the original function if the hook was just removed)
 nspy_win_begin LABEL NEAR
-        mov     [rsp+0C0h], rax                 ; a la place du numero : l'adresse ou continuer
+        mov     [rsp+0C0h], rax                 ; in place of the number: the address to continue at
         movaps  xmm0, xmmword ptr [rsp+60h]
         movaps  xmm1, xmmword ptr [rsp+70h]
         movaps  xmm2, xmmword ptr [rsp+80h]
@@ -66,11 +66,11 @@ nspy_win_begin LABEL NEAR
         mov     r10, [rsp+48h]
         mov     r11, [rsp+50h]
         add     rsp, 0C0h
-        ret                                     ; « saute » au tremplin ; rsp pointe alors l'adresse de retour de l'appelant
+        ret                                     ; "jumps" to the trampoline; rsp then points to the return address of the caller
 nspy_win_end LABEL NEAR
 nspy_common ENDP
 
-; 1024 relais de 10 octets, encodes a la main pour une taille FIXE (relais n = nspy_stubs + 10*n).
+; 1024 relays of 10 bytes, hand-encoded for a FIXED size (relay n = nspy_stubs + 10*n).
 nspy_stubs PROC
         stubidx = 0
         REPEAT 1024

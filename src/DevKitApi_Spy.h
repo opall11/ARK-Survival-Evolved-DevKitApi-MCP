@@ -1,27 +1,27 @@
-// DevKitApi_Spy.h — « espion » (2026-11-22) : note quelles fonctions / quels events BLUEPRINT tournent, sur quel objet, combien
-// de fois, cote serveur ou client. Aucun octet de code du moteur n'est modifie : on change un POINTEUR de donnees par fonction.
-//   {"cmd":"spy_start","target":"/Game/Mods/MyMod/;/Game/...","exclude":"NomA;NomB","quiet":"ReceiveTick;...","max_functions":20000}
+// DevKitApi_Spy.h - "spy" (2026-11-22): records which BLUEPRINT functions / events run, on which object, how many
+// times, server or client side. Not a single byte of engine code is modified: we change one data POINTER per function.
+//   {"cmd":"spy_start","target":"/Game/Mods/MyMod/;/Game/...","exclude":"NameA;NameB","quiet":"ReceiveTick;...","max_functions":20000}
 //   {"cmd":"spy_read","top":40,"recent":60,"contains":"Buff","reset":false}
 //   {"cmd":"spy_stop"}
-// - target : un ou plusieurs debuts de chemin (separes par ;), chacun sous /Game/. Toutes les fonctions Blueprint dont le chemin
-//   commence ainsi sont espionnees (classes SKEL_/REINST_/TRASHCLASS ignorees). exclude = noms de fonctions a ne pas espionner.
-// - quiet : fonctions comptees mais absentes de la chronologie (trop frequentes). Defaut : ReceiveTick;BlueprintUpdateAnimation.
-// - spy_read : "functions" (appels par fonction), "never_called" (fonctions espionnees jamais appelees), "objects" (paires
-//   fonction + objet avec le monde server/client), "timeline" (derniers appels dans l'ordre, sans les quiet). Lisible apres stop.
-// - spy_stop remet tous les pointeurs ; ShutdownModule le fait aussi (fermeture du DevKit).
+// - target: one or more path prefixes (separated by ;), each under /Game/. Every Blueprint function whose path
+//   starts that way is spied on (SKEL_/REINST_/TRASHCLASS classes ignored). exclude = function names not to spy on.
+// - quiet: functions counted but left out of the timeline (too frequent). Default: ReceiveTick;BlueprintUpdateAnimation.
+// - spy_read: "functions" (calls per function), "never_called" (spied functions never called), "objects" (pairs
+//   function + object with the server/client world), "timeline" (latest calls in order, without the quiet ones). Readable after stop.
+// - spy_stop restores all the pointers; ShutdownModule does it too (DevKit shutdown).
 //
-// PREUVES (desassemblage capstone de UE4Editor-CoreUObject.dll, 2026-11-22) :
-//  - UFunction::Invoke(UObject* Obj, FFrame& Stack, void* Result) [0xB2A40] : sauve Stack+0x88 (FFrame::CurrentNativeFunction),
-//    y ecrit la UFunction, puis `call [Function+0xC0]` (rcx = Obj, rdx = &Stack, r8 = Result) -> UFunction::Func = +0xC0,
-//    pointeur de 8 o (pas d'ajustement de this). Dans notre relais, la fonction appelee = [Stack+0x88].
-//  - Une fonction Blueprint a Func = &UObject::ProcessInternal (export ?ProcessInternal@UObject@@QEAAXAEAUFFrame@@QEAX@Z, 0x153D20).
-//    On remplace Func par SpyHook (meme convention d'appel) qui note l'appel puis appelle ProcessInternal.
-//  - UObject::ProcessEvent [0x152ED0] passe par Invoke (appels a 0x153909 / 0x153A9D) -> VU : events lances par le jeu
-//    (BeginPlay, Tick, accroches bUseBP*, RPC recus, timers, delegues, touches, `ke *`, call_function).
-//  - UObject::CallFunction [0x126EF0] appelle ProcessInternal EN DIRECT pour une fonction script (0x12789A) -> PAS VU : un appel
-//    d'une fonction Blueprint par une autre DANS le graph (seul le natif passe par Invoke, 0x127338). Limite assumee.
-//  - UObjectBase : InternalIndex +0x0C, Class +0x10, Name +0x18 (FName 12 o), Outer +0x28 (refs\layouts.md).
-//    Objet vivant a la lecture = GUObjectArray[InternalIndex] == pointeur ET meme classe ; sinon on rend les noms notes au 1er appel.
+// EVIDENCE (capstone disassembly of UE4Editor-CoreUObject.dll, 2026-11-22):
+//  - UFunction::Invoke(UObject* Obj, FFrame& Stack, void* Result) [0xB2A40]: saves Stack+0x88 (FFrame::CurrentNativeFunction),
+//    writes the UFunction there, then `call [Function+0xC0]` (rcx = Obj, rdx = &Stack, r8 = Result) -> UFunction::Func = +0xC0,
+//    8-byte pointer (no this adjustment). In our relay, the called function = [Stack+0x88].
+//  - A Blueprint function has Func = &UObject::ProcessInternal (export ?ProcessInternal@UObject@@QEAAXAEAUFFrame@@QEAX@Z, 0x153D20).
+//    We replace Func with SpyHook (same calling convention), which records the call then calls ProcessInternal.
+//  - UObject::ProcessEvent [0x152ED0] goes through Invoke (calls at 0x153909 / 0x153A9D) -> SEEN: events fired by the game
+//    (BeginPlay, Tick, bUseBP* hooks, received RPCs, timers, delegates, keys, `ke *`, call_function).
+//  - UObject::CallFunction [0x126EF0] calls ProcessInternal DIRECTLY for a script function (0x12789A) -> NOT SEEN: a call
+//    from one Blueprint function to another INSIDE the graph (only native calls go through Invoke, 0x127338). Accepted limitation.
+//  - UObjectBase: InternalIndex +0x0C, Class +0x10, Name +0x18 (FName 12 bytes), Outer +0x28 (refs\layouts.md).
+//    Object alive at read time = GUObjectArray[InternalIndex] == pointer AND same class; otherwise we return the names recorded at the 1st call.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -55,7 +55,7 @@ namespace spy {
         SRWLOCK lock = SRWLOCK_INIT;
         bool running = false;
         std::string target;
-        std::vector<void*> sortedFns; std::vector<int> sortedSlot;   // recherche dichotomique fonction -> slot
+        std::vector<void*> sortedFns; std::vector<int> sortedSlot;   // binary search function -> slot
         std::vector<Hooked> hooked;
         std::unordered_map<PairKey, Rec, PairHash> pairs;
         std::vector<Event> ring; size_t ringNext = 0; uint64_t ringTotal = 0;
@@ -72,8 +72,8 @@ namespace spy {
         return s.freq.QuadPart ? double(c.QuadPart - s.t0.QuadPart) / double(s.freq.QuadPart) : 0.0;
     }
 
-    // Le relais. Tourne sur le fil qui execute le Blueprint (le fil de jeu en pratique ; verrou au cas ou).
-    // Rien n'est appele dans le moteur pendant que le verrou est pris ; l'appel d'origine se fait verrou rendu.
+    // The relay. Runs on the thread executing the Blueprint (the game thread in practice; lock just in case).
+    // Nothing in the engine is called while the lock is held; the original call is made after the lock is released.
     static void SpyHook(void* self, void* stack, void* result)
     {
         State& s = S();
@@ -111,7 +111,7 @@ namespace spy {
                 }
             }
         } else {
-            ++s.unknown;                                                  // ne doit pas arriver : Func ne pointe ici que pour nos fonctions
+            ++s.unknown;                                                  // must not happen: Func only points here for our functions
         }
         ReleaseSRWLockExclusive(&s.lock);
         orig(self, stack, result);
@@ -153,14 +153,14 @@ namespace spy {
         return unlock::ObjAt(arr, index) == obj && unlock::At<void*>(obj, kObjClass) == cls;
     }
 
-    // Remet Func a l'origine pour chaque fonction encore vivante qui pointe toujours vers nous. Fil de jeu.
+    // Restores Func to the original for every still-alive function that still points to us. Game thread.
     static void RestoreAll(int& restored, int& skipped)
     {
         State& s = S();
         restored = skipped = 0;
         unlock::FChunkedArrayRaw* arr = unlock::ObjArray();
         for (const Hooked& h : s.hooked) {
-            // Vivante = encore a sa place dans GUObjectArray (verifie AVANT de lire la moindre donnee de la fonction).
+            // Alive = still at its slot in GUObjectArray (checked BEFORE reading any data of the function).
             const bool alive = arr && h.index >= 0 && h.index < arr->NumElements && unlock::ObjAt(arr, h.index) == h.fn;
             void** slot = (void**)((char*)h.fn + kFuncPtr);
             if (alive && *slot == (void*)&SpyHook) { *slot = h.orig; ++restored; }
@@ -178,7 +178,7 @@ namespace spy {
     }
 }
 
-// Appelee par ShutdownModule : aucun pointeur ne doit rester vers la DLL quand elle est dechargee.
+// Called by ShutdownModule: no pointer to the DLL must remain when it is unloaded.
 static void SpyShutdown()
 {
     spy::State& s = spy::S();
@@ -226,9 +226,9 @@ static bool SpyCommand(Command* c)
         if (!pi || !funcClass || !arr || !arr->Objects) { c->reply = ErrReply(c, "exports not resolved (ProcessInternal / UFunction / GUObjectArray)"); return true; }
 
         int prevRestored = 0, prevSkipped = 0;
-        if (!s.hooked.empty()) spy::RestoreAll(prevRestored, prevSkipped);   // un seul espion a la fois
+        if (!s.hooked.empty()) spy::RestoreAll(prevRestored, prevSkipped);   // only one spy at a time
 
-        // Inventaire des fonctions Blueprint visees (Func == ProcessInternal).
+        // Inventory of the targeted Blueprint functions (Func == ProcessInternal).
         std::vector<spy::Hooked> found; int otherFunc = 0, excluded = 0; bool truncated = false;
         for (int i = 0; i < arr->NumElements; ++i) {
             void* o = unlock::ObjAt(arr, i);
@@ -254,7 +254,7 @@ static bool SpyCommand(Command* c)
             return true;
         }
 
-        // Etat neuf, PUIS pointeurs (le relais doit trouver ses fonctions des le 1er appel).
+        // Fresh state, THEN pointers (the relay must find its functions from the 1st call).
         std::vector<std::pair<void*, int>> order;
         for (size_t i = 0; i < found.size(); ++i) order.push_back({ found[i].fn, (int)i });
         std::sort(order.begin(), order.end());
@@ -281,7 +281,7 @@ static bool SpyCommand(Command* c)
         return true;
     }
 
-    // spy_read : copie sous verrou, puis noms resolus hors verrou (fil de jeu).
+    // spy_read: copy under lock, then names resolved outside the lock (game thread).
     const int top = ArgInt(c->args, "top", 40), recent = ArgInt(c->args, "recent", 60);
     const bool reset = ArgBool(c->args, "reset", false);
     const JsonValue* fv = ArgStr(c->args, "contains");
@@ -308,7 +308,7 @@ static bool SpyCommand(Command* c)
     };
     auto fnName = [&](int slot) { return (slot >= 0 && (size_t)slot < s.hooked.size()) ? s.hooked[(size_t)slot].shortName : std::string("?"); };
 
-    // Appels par fonction.
+    // Calls per function.
     std::vector<uint64_t> perFn(s.hooked.size(), 0); std::vector<int> perFnObjs(s.hooked.size(), 0);
     for (auto& pr : pairs) if (pr.second.slot >= 0 && (size_t)pr.second.slot < perFn.size()) { perFn[(size_t)pr.second.slot] += pr.second.count; ++perFnObjs[(size_t)pr.second.slot]; }
     std::vector<int> fnOrder;
@@ -329,7 +329,7 @@ static bool SpyCommand(Command* c)
     }
     never += "]";
 
-    // Paires fonction + objet.
+    // Function + object pairs.
     auto label = [&](const spy::PairKey& k, const spy::Rec& r, std::string& path, std::string& world) {
         const std::string pkg = spy::FNameStr(r.pkgName);
         world = spy::WorldOf(pkg);
@@ -351,7 +351,7 @@ static bool SpyCommand(Command* c)
     }
     objects += "]";
 
-    // Chronologie (derniers appels, du plus ancien au plus recent).
+    // Timeline (latest calls, from oldest to newest).
     std::unordered_map<spy::PairKey, size_t, spy::PairHash> pairIdx;
     for (size_t i = 0; i < pairs.size(); ++i) pairIdx[pairs[i].first] = i;
     std::vector<const spy::Event*> tl;

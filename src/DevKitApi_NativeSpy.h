@@ -1,24 +1,24 @@
-// DevKitApi_NativeSpy.h — « espion du moteur » (2026-11-22) : ecoute des fonctions C++ du module du jeu dans le DevKit.
-// Dit quelles fonctions natives tournent, combien de fois, sur quel objet (`this`), avec quelles valeurs, sur quel fil, et qui
-// les a appelees. Il ECOUTE seulement : le comportement des fonctions n'est jamais change.
+// DevKitApi_NativeSpy.h - "engine spy" (2026-11-22): listens to C++ functions of the game module in the DevKit.
+// Tells which native functions run, how many times, on which object (`this`), with which values, on which thread, and who
+// called them. It only LISTENS: the behavior of the functions is never changed.
 //   {"cmd":"nspy_start","functions":"9AB200;9AC3F0;...","timestamp":1696031510,"size_of_image":65011712,
 //    "stack":true,"detail":200,"hot":500000}
 //   {"cmd":"nspy_read","top":60,"recent":80,"this_max":6,"only":"9AB200;...","reset":false}
 //   {"cmd":"nspy_stop"}
-// - functions : adresses relatives (RVA hexadecimales, separees par ;) dans UE4Editor-ShooterGame.dll, 1024 au plus. La
-//   traduction nom <-> adresse se fait cote Python (tools\editor_syms.py, table tiree du PDB) : outil MCP devkit_native_spy.
-// - timestamp / size_of_image : ceux de la table de symboles ; refus si le module charge n'est pas le meme fichier.
-// - stack : note aussi la pile d'appel (10 adresses) des evenements detailles. detail : evenements detailles par fonction
-//   (ensuite elle est seulement comptee). hot : au-dela de ce nombre d'appels, la fonction ne prend plus le verrou du tout.
-// - nspy_read : "functions" (appels, 1er/dernier appel, objets `this` reconnus), "never_called", "timeline" (derniers
-//   evenements : registres rcx rdx r8 r9, arguments de pile 5 a 8, xmm0..3, objets du moteur reconnus parmi ces valeurs,
-//   adresse de retour et pile en module+RVA). Lisible apres nspy_stop. reset = remet les compteurs a zero (avant un geste).
-// - nspy_stop retire tout et verifie que les 16 premiers octets de chaque fonction sont revenus a l'identique.
-//   ShutdownModule le fait aussi (fermeture du DevKit).
+// - functions: relative addresses (hexadecimal RVAs, separated by ;) in UE4Editor-ShooterGame.dll, 1024 at most. The
+//   name <-> address translation is done on the Python side (tools\editor_syms.py, table taken from the PDB): MCP tool devkit_native_spy.
+// - timestamp / size_of_image: those of the symbol table; refused if the loaded module is not the same file.
+// - stack: also records the call stack (10 addresses) of detailed events. detail: detailed events per function
+//   (after that it is only counted). hot: beyond this number of calls, the function no longer takes the lock at all.
+// - nspy_read: "functions" (calls, 1st/last call, recognized `this` objects), "never_called", "timeline" (latest
+//   events: registers rcx rdx r8 r9, stack arguments 5 to 8, xmm0..3, engine objects recognized among these values,
+//   return address and stack as module+RVA). Readable after nspy_stop. reset = resets the counters to zero (before an action).
+// - nspy_stop removes everything and checks that the first 16 bytes of each function are back to identical.
+//   ShutdownModule does it too (DevKit shutdown).
 //
-// LIMITE VOULUE (v1) : seul le module du jeu (UE4Editor-ShooterGame.dll) est accepte. Le chemin chaud n'appelle aucune fonction
-// de ce module (seulement kernel32 / ntdll et notre code) : aucune reentrance possible.
-// Securite de pose / retrait, relais, preuves du banc d'essai : en tete de DevKitApi_NativeSpyCore.h et tools\nspy_bench\.
+// INTENDED LIMITATION (v1): only the game module (UE4Editor-ShooterGame.dll) is accepted. The hot path calls no function
+// of this module (only kernel32 / ntdll and our code): no reentrancy possible.
+// Install / removal safety, relays, test bench evidence: at the top of DevKitApi_NativeSpyCore.h and tools\nspy_bench\.
 #pragma once
 #include "DevKitApi_NativeSpyCore.h"
 #include <map>
@@ -29,7 +29,7 @@ namespace nspy {
     struct ModuleInfo { char* base = nullptr; DWORD size = 0, stamp = 0; std::vector<std::pair<DWORD, DWORD>> code; };
     static ModuleInfo g_mod;
     static unlock::FChunkedArrayRaw* g_objArr = nullptr;
-    static std::vector<std::string> g_skipped;         // "RVA:raison" de la derniere pose
+    static std::vector<std::string> g_skipped;         // "RVA:reason" of the last install
 
     static bool ReadModule(const wchar_t* name, ModuleInfo& m)
     {
@@ -53,7 +53,7 @@ namespace nspy {
         return false;
     }
 
-    // Memoire lisible sans effet de bord (une page de garde lue par erreur casserait la pile d'un autre fil).
+    // Memory readable without side effects (a guard page read by mistake would break another thread's stack).
     static bool Readable(const void* p, size_t n)
     {
         MEMORY_BASIC_INFORMATION mbi;
@@ -62,7 +62,7 @@ namespace nspy {
         return (const char*)p + n <= (const char*)mbi.BaseAddress + mbi.RegionSize;
     }
 
-    // p est-il un UObject vivant ? Vrai seulement si GUObjectArray[InternalIndex] == p. Sur sur n'importe quel fil.
+    // Is p a live UObject? True only if GUObjectArray[InternalIndex] == p. Safe on any thread.
     static bool IdentifyUObject(void* p, Identity* out)
     {
         out->valid = 0;
@@ -88,7 +88,7 @@ namespace nspy {
 
     struct Label { bool isObj = false; std::string name, cls, world, path; };
 
-    // Fil de jeu. known = identite notee au 1er appel (objet peut-etre detruit depuis).
+    // Game thread. known = identity recorded at the 1st call (object possibly destroyed since).
     static Label Describe(void* p, const Identity* known)
     {
         Label L; Identity now; now.valid = 0;
@@ -111,7 +111,7 @@ namespace nspy {
     {
         char b[40]; sprintf_s(b, prefix ? "0x%llX" : "%llX", (unsigned long long)v); return b;
     }
-    // Adresse absolue -> {"module":"X.dll","rva":"HEX"} (ou {"addr":"0x..."} hors de tout module : tremplin, code genere).
+    // Absolute address -> {"module":"X.dll","rva":"HEX"} (or {"addr":"0x..."} outside any module: trampoline, generated code).
     static std::string AddrJson(void* addr, std::map<HMODULE, std::string>& names)
     {
         HMODULE hm = nullptr;
@@ -140,7 +140,7 @@ namespace nspy {
     }
 }
 
-// Appelee par ShutdownModule : aucun saut ne doit rester vers la DLL quand elle est dechargee.
+// Called by ShutdownModule: no jump to the DLL must remain when it is unloaded.
 static void NSpyShutdown()
 {
     if (!nspy::AnyAttached()) return;
@@ -190,7 +190,7 @@ static bool NSpyCommand(Command* c)
                                    + ", size " + std::to_string(mod.size) + ") - rebuild it with tools\\editor_syms.py build");
             return true;
         }
-        if (nspy::AnyAttached()) {                                   // une seule session a la fois
+        if (nspy::AnyAttached()) {                                   // only one session at a time
             const nspy::StopResult pr = nspy::Stop();
             if (pr.error != NO_ERROR) { c->reply = ErrReply(c, "previous session could not be removed (error " + std::to_string(pr.error) + ")"); return true; }
         }
@@ -202,7 +202,7 @@ static bool NSpyCommand(Command* c)
             if (!end || *end || v == 0 || v >= mod.size) { skipped.push_back(tok + ":bad_rva"); continue; }
             const uint32_t rva = (uint32_t)v;
             if (!nspy::InCode(mod, rva)) { skipped.push_back(nspy::Hex(rva, false) + ":not_code"); continue; }
-            if (std::find(rvas.begin(), rvas.end(), rva) != rvas.end()) continue;          // doublon (noms fusionnes a la meme adresse)
+            if (std::find(rvas.begin(), rvas.end(), rva) != rvas.end()) continue;          // duplicate (names merged at the same address)
             if ((int)rvas.size() >= nspy::kMaxHooks) { skipped.push_back(nspy::Hex(rva, false) + ":over_limit"); continue; }
             rvas.push_back(rva); targets.push_back(mod.base + rva);
         }
@@ -243,7 +243,7 @@ static bool NSpyCommand(Command* c)
         return true;
     }
 
-    // nspy_read : copie sous verrou, puis noms resolus hors verrou (fil de jeu).
+    // nspy_read: copy under lock, then names resolved outside the lock (game thread).
     const int top = ArgInt(c->args, "top", 60), recent = ArgInt(c->args, "recent", 80), thisMax = ArgInt(c->args, "this_max", 6);
     const bool reset = ArgBool(c->args, "reset", false);
     std::vector<uint32_t> only;
@@ -257,7 +257,7 @@ static bool NSpyCommand(Command* c)
     const int base = s.base;
     nspy::Snapshot(hooks, events, ringTotal, reset);
 
-    std::map<void*, nspy::Label> labels;                              // un objet n'est decrit qu'une fois par lecture
+    std::map<void*, nspy::Label> labels;                              // an object is described only once per read
     auto describe = [&](void* p, const nspy::Identity* known) -> const nspy::Label& {
         auto it = labels.find(p);
         if (it == labels.end()) it = labels.emplace(p, nspy::Describe(p, known)).first;
@@ -311,7 +311,7 @@ static bool NSpyCommand(Command* c)
             st += (k ? "," : "") + std::string("\"") + nspy::Hex(e.s[k]) + "\"";
             x += (k ? "," : "") + std::string("\"") + nspy::Hex(e.x[k]) + "\"";
         }
-        for (int k = 0; k < 8; ++k) {                                  // 0..3 = registres, 4..7 = pile
+        for (int k = 0; k < 8; ++k) {                                  // 0..3 = registers, 4..7 = stack
             void* p = (void*)(k < 4 ? e.a[k] : e.s[k - 4]);
             const nspy::Identity* known = nullptr;
             if (k == 0) for (int q = 0; q < h.nThis; ++q) if (h.self[q].ptr == p) { known = &h.self[q].id; break; }

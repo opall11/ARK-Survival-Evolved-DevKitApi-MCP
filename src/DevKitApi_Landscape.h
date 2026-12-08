@@ -1,27 +1,27 @@
-// DevKitApi_Landscape.h — commandes new_map / save_level / create_landscape (2026-11-04).
-// Inclus par DevKitApi.cpp APRES DevKitApi_Phase4.h. Tout passe par GetProcAddress (zero lien avec UE4Editor-*.dll).
+// DevKitApi_Landscape.h - new_map / save_level / create_landscape commands (2026-11-04).
+// Included by DevKitApi.cpp AFTER DevKitApi_Phase4.h. Everything goes through GetProcAddress (no link against UE4Editor-*.dll).
 //
-// PREUVES (desassemblage capstone, aucun offset invente) :
+// EVIDENCE (capstone disassembly, no invented offset):
 //  * ALandscapeProxy::Import(FGuid, int VertsX, int VertsY, int ComponentSizeQuads, int NumSubsections, int SubsectionSizeQuads,
 //      const uint16* HeightData, const TCHAR* HeightmapFileName, const TArray<FLandscapeImportLayerInfo>&)   [Engine RVA 0xD3C600]
-//    Sequence copiee du bouton "Create" du mode Landscape (UE4Editor-LandscapeEditor.dll RVA 0x1324E0..0x132800) :
-//    SpawnActor(ALandscape) -> LandscapeMaterial (+0x510 en dur chez eux, ICI par reflexion) -> SetActorRelativeScale3D(&vec)
+//    Sequence copied from the "Create" button of Landscape mode (UE4Editor-LandscapeEditor.dll RVA 0x1324E0..0x132800):
+//    SpawnActor(ALandscape) -> LandscapeMaterial (+0x510 hard-coded on their side, HERE via reflection) -> SetActorRelativeScale3D(&vec)
 //    -> FGuid::NewGuid -> Import(rcx=this, rdx=&guid, r8=VertsX, r9=VertsY, [20]=ComponentSizeQuads, [28]=NumSubsections,
 //    [30]=SubsectionSizeQuads, [38]=heights, [40]=nullptr, [48]=&layers) -> GetLandscapeInfo(true) -> UpdateLayerInfoMap(proxy,false).
-//  * FLandscapeImportLayerInfo = 0x40 octets (ICppStructOps(0x40,8)) : LayerName +0x00 (FName 12 o), LayerInfo +0x10,
-//    ThumbnailMIC +0x18 (ajout PRIMAL), SourceFilePath +0x20 (FString), LayerData +0x30 (TArray<uint8>, seul membre restant)
+//  * FLandscapeImportLayerInfo = 0x40 bytes (ICppStructOps(0x40,8)): LayerName +0x00 (FName 12 bytes), LayerInfo +0x10,
+//    ThumbnailMIC +0x18 (PRIMAL addition), SourceFilePath +0x20 (FString), LayerData +0x30 (TArray<uint8>, only remaining member)
 //    [Z_Construct_UScriptStruct_ALandscapeProxy_FLandscapeImportLayerInfo, Engine RVA 0x1510D10].
-//  * GWorldPtr() renvoie DEJA le UWorld* (ne pas re-dereferencer : AV dans GetOutermost, vecu 2026-11-04).
-//  * UEditorEngine::NewMap() [UnrealEd RVA 0x2BE3B0] ; FEditorFileUtils::SaveLevel(ULevel*, const FString&) [UnrealEd RVA 0x2D51B0].
+//  * GWorldPtr() ALREADY returns the UWorld* (do not dereference again: AV in GetOutermost, seen on 2026-11-04).
+//  * UEditorEngine::NewMap() [UnrealEd RVA 0x2BE3B0]; FEditorFileUtils::SaveLevel(ULevel*, const FString&) [UnrealEd RVA 0x2D51B0].
 #pragma once
 #include <cstddef>
 
 struct FGuidRaw    { uint32_t A, B, C, D; };
 struct FVectorRaw  { float X, Y, Z; };
 struct FRotatorRaw { float Pitch, Yaw, Roll; };
-// TArrayRaw { void* Data; int32 Num; int32 Max; } : deja defini dans DevKitApi_Phase4.h (16 octets)
+// TArrayRaw { void* Data; int32 Num; int32 Max; }: already defined in DevKitApi_Phase4.h (16 bytes)
 struct FLandscapeImportLayerInfoRaw {
-    FNameRaw   LayerName;      // +0x00 (12 o)
+    FNameRaw   LayerName;      // +0x00 (12 bytes)
     uint32_t   pad;            // +0x0C
     void*      LayerInfo;      // +0x10 ULandscapeLayerInfoObject*
     void*      ThumbnailMIC;   // +0x18
@@ -37,17 +37,17 @@ typedef void* (*LS_NewMap_t)(void* editor);
 typedef bool  (*LS_SaveLevel_t)(void* level, const FStringRaw* defaultFilename);
 typedef void  (*LS_SpawnParamsCtor_t)(void* self);
 typedef void* (*LS_SpawnActor_t)(void* world, void* cls, const FVectorRaw* loc, const FRotatorRaw* rot, const void* params);
-typedef void  (*LS_SetScale_t)(void* actor, const FVectorRaw* scale);   // FVector (12 o) par valeur = par adresse en x64
+typedef void  (*LS_SetScale_t)(void* actor, const FVectorRaw* scale);   // FVector (12 bytes) by value = by address on x64
 typedef void  (*LS_Import_t)(void* self, const FGuidRaw* guid, int vx, int vy, int csq, int nsub, int ssq,
                              const uint16_t* heights, const wchar_t* file, const TArrayRaw* layers);
 typedef void* (*LS_GetLandscapeInfo_t)(void* self, bool bSpawnNewActor);
 typedef bool  (*LS_UpdateLayerInfoMap_t)(void* info, void* proxy, bool bInvalidate);
 typedef void* (*LS_GetLevelScriptBP_t)(void* level, bool bDontCreate);
 typedef void  (*LS_UpdateAllMats_t)(void* proxy);
-// --- feuillage instancie (2026-11-04) : FFoliageMeshInfo::AddInstance [Engine RVA 0x4E7980] desassemblee :
-//   rcx=MeshInfo, rdx=IFA, r8=UFoliageType*, r9=&Instance, [pile]=HISM (nullptr -> la fonction cree le composant au 1er ajout) ;
-//   l'instance est recopiee en bloc 4 x movups + 1 movsd = 0x48 octets ; Rotation lue a +0x0C (FRotator::Quaternion),
-//   DrawScale3D lue a +0x24..+0x2C, Base (UActorComponent*) a +0x38.
+// --- instanced foliage (2026-11-04): FFoliageMeshInfo::AddInstance [Engine RVA 0x4E7980] disassembled:
+//   rcx=MeshInfo, rdx=IFA, r8=UFoliageType*, r9=&Instance, [stack]=HISM (nullptr -> the function creates the component on the 1st add);
+//   the instance is copied as a block 4 x movups + 1 movsd = 0x48 bytes; Rotation read at +0x0C (FRotator::Quaternion),
+//   DrawScale3D read at +0x24..+0x2C, Base (UActorComponent*) at +0x38.
 struct FFoliageInstanceRaw {
     FVectorRaw  Location;          // +0x00
     FRotatorRaw Rotation;          // +0x0C
@@ -55,7 +55,7 @@ struct FFoliageInstanceRaw {
     FVectorRaw  DrawScale3D;       // +0x24
     float       ZOffset;           // +0x30
     uint32_t    Flags;             // +0x34 (1 = AlignToNormal)
-    void*       Base;              // +0x38 (nullptr = monde)
+    void*       Base;              // +0x38 (nullptr = world)
     int32_t     ClusterIndex;      // +0x40
     int32_t     pad;               // +0x44
 };
@@ -67,7 +67,7 @@ typedef void* (*LS_FindOrAddMesh_t)(void* ifa, void* foliageType);           // 
 typedef void  (*LS_AddInstance_t)(void* meshInfo, void* ifa, void* foliageType, const FFoliageInstanceRaw* inst, void* hism);
 typedef void  (*LS_RecaptureSky_t)(void* skyLightComponent);                 // USkyLightComponent::RecaptureSky (UFUNCTION BP)
 typedef void  (*LS_UpdateSkyCapture_t)(void* world);                         // static USkyLightComponent::UpdateSkyCaptureContents(UWorld*)
-// --- export du terrain (2026-11-06) : fonctions du bouton "Export to file" du mode Landscape, exportees par Engine.dll
+// --- terrain export (2026-11-06): functions behind the "Export to file" button of Landscape mode, exported by Engine.dll
 typedef void  (*LS_ExportLayer_t)(void* info, void* layerInfo, const FStringRaw* filename);    // ULandscapeInfo::ExportLayer [Engine 0xD1E320]
 typedef void  (*LS_ExportHeightmap_t)(void* info, const FStringRaw* filename);                 // ULandscapeInfo::ExportHeightmap [Engine 0xD1DDF0]
 typedef bool  (*LS_SetActorLocation_t)(void* actor, const FVectorRaw* loc, bool bSweep);   // AActor::SetActorLocation [Engine RVA 0x2225F0]   // ALandscapeProxy::UpdateAllComponentMaterialInstances [Engine RVA 0xD68A50]   // ULevel::GetLevelScriptBlueprint [Engine RVA 0x5BB0E0]
@@ -107,7 +107,7 @@ struct LandscapeApi {
         missing.clear();
         for (auto& r : rows) { *r.dst = (void*)Resolve(r.dll, r.sym); if (!*r.dst) missing += std::string(r.sym) + " "; }
         ok = missing.empty();
-        if (!ok) FileLog("LandscapeApi: symboles manquants : %s", missing.c_str());
+        if (!ok) FileLog("LandscapeApi: missing symbols: %s", missing.c_str());
     }
 };
 static LandscapeApi& LApi() { static LandscapeApi a; return a; }
@@ -124,7 +124,7 @@ static bool LS_ReadFile(const std::string& pathUtf8, std::vector<uint8_t>& out)
     CloseHandle(h); return ok;
 }
 
-// Le monde courant doit etre un niveau neuf (/Temp/...) ou sous une racine de la liste blanche
+// The current world must be a new level (/Temp/...) or under a whitelisted root
 static bool LS_WorldWritable(void* world, std::string& pkgPath, std::string& why)
 {
     pkgPath = PathNameOf(Api3().GetOutermost(world));
@@ -144,8 +144,8 @@ static bool LS_Ready(Command* c)
 static bool LandscapeCommand(Command* c)
 {
     if (c->cmd == "new_map") {
-        // {"cmd":"new_map"} : UEditorEngine::NewMap() = monde vide /Temp/Untitled_N, AUCUNE boite de dialogue
-        // (le niveau ouvert est remplace SANS proposer de le sauver : verifier avant cote Python).
+        // {"cmd":"new_map"}: UEditorEngine::NewMap() = empty world /Temp/Untitled_N, NO dialog box
+        // (the open level is replaced WITHOUT offering to save it: check beforehand on the Python side).
         if (!LS_Ready(c)) return true;
         void* world = LApi().NewMap(GEditorPtr());
         FileLog("new_map -> %s", world ? PathNameOf(world).c_str() : "(null)");
@@ -153,7 +153,7 @@ static bool LandscapeCommand(Command* c)
         return true;
     }
     if (c->cmd == "save_level") {
-        // {"cmd":"save_level","package":"/Game/Mods/X/MonNiveau"} -> FEditorFileUtils::SaveLevel(GWorld->PersistentLevel, <Content>\Mods\X\MonNiveau.umap)
+        // {"cmd":"save_level","package":"/Game/Mods/X/MyLevel"} -> FEditorFileUtils::SaveLevel(GWorld->PersistentLevel, <Content>\Mods\X\MyLevel.umap)
         if (!LS_Ready(c)) return true;
         const JsonValue* pv = ArgStr(c->args, "package");
         if (!pv) { c->reply = ErrReply(c, "missing package"); return true; }
@@ -176,8 +176,8 @@ static bool LandscapeCommand(Command* c)
         return true;
     }
     if (c->cmd == "level_blueprint") {
-        // {"cmd":"level_blueprint","create":true} -> ULevel::GetLevelScriptBlueprint(bDontCreate=!create) sur GWorld->PersistentLevel
-        // (= "Blueprints > Open Level Blueprint" sans ouvrir l'editeur). Niveau neuf /Temp ou sous liste blanche.
+        // {"cmd":"level_blueprint","create":true} -> ULevel::GetLevelScriptBlueprint(bDontCreate=!create) on GWorld->PersistentLevel
+        // (= "Blueprints > Open Level Blueprint" without opening the editor). New /Temp level or under the whitelist.
         if (!LS_Ready(c)) return true;
         void* world = GWorldPtr();
         std::string wpkg, why;
@@ -191,7 +191,7 @@ static bool LandscapeCommand(Command* c)
         return true;
     }
     if (c->cmd == "landscape_update_materials") {
-        // {"cmd":"landscape_update_materials","actor":"/Game/.../Niveau.Niveau:PersistentLevel.Landscape_0"}
+        // {"cmd":"landscape_update_materials","actor":"/Game/.../Level.Level:PersistentLevel.Landscape_0"}
         if (!LS_Ready(c)) return true;
         const JsonValue* av = ArgStr(c->args, "actor");
         void* actor = av ? ResolveObject(av->str, false) : nullptr;
@@ -206,8 +206,8 @@ static bool LandscapeCommand(Command* c)
         return true;
     }
     if (c->cmd == "set_actor_location") {
-        // {"cmd":"set_actor_location","actor":P,"x":..,"y":..,"z":..} -> AActor::SetActorLocation (survit au construction script,
-        // contrairement a set_property RelativeLocation sur la racine d'un acteur Blueprint, remise a 0 a la reconstruction)
+        // {"cmd":"set_actor_location","actor":P,"x":..,"y":..,"z":..} -> AActor::SetActorLocation (survives the construction script,
+        // unlike set_property RelativeLocation on the root of a Blueprint actor, which is reset to 0 on reconstruction)
         if (!LS_Ready(c)) return true;
         const JsonValue* av = ArgStr(c->args, "actor");
         void* actor = av ? ResolveObject(av->str, false) : nullptr;
@@ -222,9 +222,9 @@ static bool LandscapeCommand(Command* c)
         return true;
     }
     if (c->cmd == "recapture_sky") {
-        // {"cmd":"recapture_sky","component":".../SkyLight1.SkyLightComponent0","world_path":"(opt) monde PIE"}
-        // -> USkyLightComponent::RecaptureSky (marque la capture a refaire) + UpdateSkyCaptureContents(monde) (la fait tout de suite).
-        // Fonction de JEU (BlueprintCallable) : utilisable aussi sur le monde PIE (aucune ecriture d'asset).
+        // {"cmd":"recapture_sky","component":".../SkyLight1.SkyLightComponent0","world_path":"(opt) PIE world"}
+        // -> USkyLightComponent::RecaptureSky (marks the capture as dirty) + UpdateSkyCaptureContents(world) (does it right away).
+        // GAME function (BlueprintCallable): also usable on the PIE world (no asset write).
         if (!LS_Ready(c)) return true;
         const JsonValue* cv = ArgStr(c->args, "component");
         void* comp = cv ? ResolveObject(cv->str, false) : nullptr;
@@ -235,13 +235,13 @@ static bool LandscapeCommand(Command* c)
         if (!LS_WorldWritable(world, wpkg, why)) { c->reply = ErrReply(c, "refused: world package " + wpkg + " " + why); return true; }
         LApi().RecaptureSky(comp);
         LApi().UpdateSkyCapture(world);
-        FileLog("recapture_sky: %s dans %s", PathNameOf(comp).c_str(), PathNameOf(world).c_str());
+        FileLog("recapture_sky: %s in %s", PathNameOf(comp).c_str(), PathNameOf(world).c_str());
         c->reply = MakeReply(c->idJson, true, "\"result\":{\"component\":" + JsonStr(PathNameOf(comp)) + ",\"world\":" + JsonStr(PathNameOf(world)) + "}");
         return true;
     }
     if (c->cmd == "add_foliage") {
-        // {"cmd":"add_foliage","settings":"/Game/.../X_settings.X_settings" (UFoliageType officiel : porte AttachedComponentClass = recolte),
-        //  "file":"C:\\...\\x.bin" (float32 LE x 10 par instance : X,Y,Z, Pitch,Yaw,Roll, ScaleX,ScaleY,ScaleZ, Flags(0/1)), "max":N (opt)}
+        // {"cmd":"add_foliage","settings":"/Game/.../X_settings.X_settings" (official UFoliageType: carries AttachedComponentClass = harvesting),
+        //  "file":"C:\\...\\x.bin" (float32 LE x 10 per instance: X,Y,Z, Pitch,Yaw,Roll, ScaleX,ScaleY,ScaleZ, Flags(0/1)), "max":N (opt)}
         if (!LS_Ready(c)) return true;
         void* world = GWorldPtr();
         std::string wpkg, why;
@@ -274,16 +274,16 @@ static bool LandscapeCommand(Command* c)
         }
         DWORD dt = GetTickCount() - t0;
         Api3().MarkPackageDirty(ifa);
-        FileLog("add_foliage: %s x%zu dans %s (%lu ms)", sv->str.c_str(), n, PathNameOf(ifa).c_str(), dt);
+        FileLog("add_foliage: %s x%zu in %s (%lu ms)", sv->str.c_str(), n, PathNameOf(ifa).c_str(), dt);
         c->reply = MakeReply(c->idJson, true, "\"result\":{\"ifa\":" + JsonStr(PathNameOf(ifa)) + ",\"settings\":" + JsonStr(sv->str)
             + ",\"added\":" + std::to_string(n) + ",\"ms\":" + std::to_string(dt) + "}");
         return true;
     }
     if (c->cmd == "landscape_export") {
-        // {"cmd":"landscape_export","actor":"<chemin du Landscape/LandscapeProxy charge>","out_dir":"C:\\...\\weightmaps",
-        //  "layers":["/Game/.../X_LayerInfo.X_LayerInfo", ...] (opt), "heightmap":"Heightmap.png" (opt), "ext":".png" (defaut)}
-        // = clic droit "Export to file" sur chaque couche + export de la heightmap, SANS rien modifier ni sauver dans le niveau.
-        // N'ecrit que des fichiers image dans out_dir (aucun package) : pas de controle de liste blanche.
+        // {"cmd":"landscape_export","actor":"<path of the loaded Landscape/LandscapeProxy>","out_dir":"C:\\...\\weightmaps",
+        //  "layers":["/Game/.../X_LayerInfo.X_LayerInfo", ...] (opt), "heightmap":"Heightmap.png" (opt), "ext":".png" (default)}
+        // = right-click "Export to file" on each layer + heightmap export, WITHOUT modifying or saving anything in the level.
+        // Only writes image files into out_dir (no package): no whitelist check.
         if (!LS_Ready(c)) return true;
         const JsonValue* av = ArgStr(c->args, "actor");
         const JsonValue* ov = ArgStr(c->args, "out_dir");
@@ -308,11 +308,11 @@ static bool LandscapeCommand(Command* c)
             FStringRaw fs{ (wchar_t*)f.c_str(), (int32_t)f.size() + 1, (int32_t)f.size() + 1 };
             LApi().ExportHeightmap(info, &fs);
             long long sz = fileSize(f);
-            FileLog("landscape_export heightmap -> %S (%lld o)", f.c_str(), sz);
+            FileLog("landscape_export heightmap -> %S (%lld bytes)", f.c_str(), sz);
             items += std::string(items.empty() ? "" : ",") + "{\"heightmap\":" + JsonStr(WideToUtf8(f.c_str(), (int)f.size())) + ",\"size\":" + std::to_string(sz) + "}";
             if (sz > 0) ++done; else ++failed;
         }
-        if (const JsonValue* lv = ArgStr(c->args, "layers")) {     // "chemin1;chemin2;..." (le parseur JSON de la DLL n'a pas de tableaux)
+        if (const JsonValue* lv = ArgStr(c->args, "layers")) {     // "path1;path2;..." (the DLL's JSON parser has no arrays)
             std::string all = lv->str; size_t pos = 0;
             while (pos <= all.size()) {
                 size_t semi = all.find(';', pos); if (semi == std::string::npos) semi = all.size();
@@ -325,7 +325,7 @@ static bool LandscapeCommand(Command* c)
                 FStringRaw fs{ (wchar_t*)f.c_str(), (int32_t)f.size() + 1, (int32_t)f.size() + 1 };
                 LApi().ExportLayer(info, layer, &fs);
                 long long sz = fileSize(f);
-                FileLog("landscape_export layer %s -> %S (%lld o)", path.c_str(), f.c_str(), sz);
+                FileLog("landscape_export layer %s -> %S (%lld bytes)", path.c_str(), f.c_str(), sz);
                 items += std::string(items.empty() ? "" : ",") + "{\"layer\":" + JsonStr(path) + ",\"file\":" + JsonStr(WideToUtf8(f.c_str(), (int)f.size())) + ",\"size\":" + std::to_string(sz) + "}";
                 if (sz > 0) ++done; else ++failed;
             }
@@ -336,9 +336,9 @@ static bool LandscapeCommand(Command* c)
         return true;
     }
     if (c->cmd == "create_landscape") {
-        // {"cmd":"create_landscape","heights":"C:\\...\\h.r16" (uint16 LE, VertsX*VertsY, ligne = Y),"verts_x":1009,"verts_y":1009,
+        // {"cmd":"create_landscape","heights":"C:\\...\\h.r16" (uint16 LE, VertsX*VertsY, row = Y),"verts_x":1009,"verts_y":1009,
         //  "component_size_quads":126,"sections":2,"section_quads":63,"loc_x":..,"loc_y":..,"loc_z":..,"scale_x":..,"scale_y":..,"scale_z":..,
-        //  "material":"/Game/...MI.MI","layers":"Nom|/Game/...Info.Info|C:\\...\\w.raw;Nom2|...|..." (uint8, VertsX*VertsY ; somme = 255)}
+        //  "material":"/Game/...MI.MI","layers":"Name|/Game/...Info.Info|C:\\...\\w.raw;Name2|...|..." (uint8, VertsX*VertsY; sum = 255)}
         if (!LS_Ready(c)) return true;
         void* world = GWorldPtr();
         std::string wpkg, why;
@@ -358,7 +358,7 @@ static bool LandscapeCommand(Command* c)
             mat = ResolveObject(mv->str, true);
             if (!mat) { c->reply = ErrReply(c, "material not found: " + mv->str); return true; }
         }
-        // couches
+        // layers
         std::vector<std::vector<uint8_t>> layerData;
         std::vector<FLandscapeImportLayerInfoRaw> layers;
         std::string layersLog;
@@ -369,7 +369,7 @@ static bool LandscapeCommand(Command* c)
                 std::string item = s.substr(p, e - p); p = e + 1;
                 if (item.empty()) continue;
                 size_t a = item.find('|'), b = (a == std::string::npos) ? a : item.find('|', a + 1);
-                if (b == std::string::npos) { c->reply = ErrReply(c, "bad layer item (Nom|Info|fichier): " + item); return true; }
+                if (b == std::string::npos) { c->reply = ErrReply(c, "bad layer item (Name|Info|file): " + item); return true; }
                 std::string name = item.substr(0, a), info = item.substr(a + 1, b - a - 1), file = item.substr(b + 1);
                 FLandscapeImportLayerInfoRaw L{};
                 if (!MakeFName(Utf8ToWide(name).c_str(), L.LayerName)) { c->reply = ErrReply(c, "bad layer name: " + name); return true; }
@@ -382,10 +382,10 @@ static bool LandscapeCommand(Command* c)
                 layers.push_back(L);
                 layersLog += name + " ";
             }
-            for (size_t i = 0; i < layers.size(); ++i)   // pointeurs poses apres remplissage (vector stable)
+            for (size_t i = 0; i < layers.size(); ++i)   // pointers set after filling (vector stable)
                 layers[i].LayerData = TArrayRaw{ layerData[i].data(), (int32_t)layerData[i].size(), (int32_t)layerData[i].size() };
         }
-        // ARK : le Landscape est compile DANS le module Engine -> /Script/Engine.Landscape (constate 2026-11-04) ; repli UE4 standard
+        // ARK: Landscape is compiled INSIDE the Engine module -> /Script/Engine.Landscape (observed 2026-11-04); standard UE4 fallback
         void* cls = Api().StaticFindObject(nullptr, ANY_PACKAGE, L"/Script/Engine.Landscape", false);
         if (!cls) cls = Api().StaticFindObject(nullptr, ANY_PACKAGE, L"/Script/Landscape.Landscape", false);
         if (!cls) { c->reply = ErrReply(c, "class Landscape not found (/Script/Engine.Landscape, /Script/Landscape.Landscape)"); return true; }
@@ -409,14 +409,14 @@ static bool LandscapeCommand(Command* c)
         FGuidRaw guid{};
         LARGE_INTEGER qpc; QueryPerformanceCounter(&qpc);
         guid.A = (uint32_t)GetTickCount64() ^ 0x0A5C3E11u; guid.B = (uint32_t)qpc.LowPart; guid.C = (uint32_t)qpc.HighPart ^ GetCurrentThreadId();
-        guid.D = (uint32_t)(uintptr_t)actor ^ 0x4F70616Cu;   // "Opal"
+        guid.D = (uint32_t)(uintptr_t)actor ^ 0x4F70616Cu;   // arbitrary 4-byte ASCII tag
         TArrayRaw arr{ layers.empty() ? nullptr : layers.data(), (int32_t)layers.size(), (int32_t)layers.size() };
         DWORD t0 = GetTickCount();
         LApi().Import(actor, &guid, vx, vy, csq, nsub, ssq, (const uint16_t*)hbytes.data(), nullptr, &arr);
         DWORD tImport = GetTickCount() - t0;
         void* info = LApi().GetLandscapeInfo(actor, true);
         bool upd = info ? LApi().UpdateLayerInfoMap(info, actor, false) : false;
-        if (mat) LApi().UpdateAllMats(actor);   // Import ne cree pas les MaterialInstance des composants -> damier sans cet appel
+        if (mat) LApi().UpdateAllMats(actor);   // Import does not create the components' MaterialInstances -> checkerboard without this call
         Api3().MarkPackageDirty(actor);
         FileLog("create_landscape: OK %s (import %lu ms, info=%p, updateLayerInfoMap=%d, LandscapeMaterial@+0x%X)", PathNameOf(actor).c_str(), tImport, info, (int)upd, matOffset);
         c->reply = MakeReply(c->idJson, true, "\"result\":{\"actor\":" + JsonStr(PathNameOf(actor)) + ",\"import_ms\":" + std::to_string(tImport)

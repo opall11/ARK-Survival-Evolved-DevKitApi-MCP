@@ -1,25 +1,36 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-r"""editor_syms.py - table des fonctions C++ d'un module du DevKit (nom -> adresse), tiree de son PDB par dbghelp (sans Ghidra).
-Sert a l'« espion du moteur » (nspy_start / devkit_native_spy) : traduire un nom ou un motif en adresses, et une adresse en nom.
+r"""editor_syms.py - table of the C++ functions of a DevKit module (name -> address), read from its PDB with dbghelp (no Ghidra).
+Used by the "engine spy" (nspy_start / devkit_native_spy): turns a name or a pattern into addresses, and an address into a name.
 
-    python editor_syms.py build                      # ecrit <depot>\cache\syms_editor.tsv (UE4Editor-ShooterGame.dll + .pdb)
+    python editor_syms.py build                      # writes <repo>\cache\syms_editor.tsv (UE4Editor-ShooterGame.dll + .pdb)
     python editor_syms.py build --dll <dll> --out <tsv>
     python editor_syms.py find "APrimalDinoCharacter::*Target*" [--limit 60]
-    python editor_syms.py addr 9AB200 9AB23F          # adresse (RVA hex) -> fonction qui la contient
+    python editor_syms.py addr 9AB200 9AB23F          # address (hex RVA) -> function that contains it
 
-Format du .tsv : lignes `# cle=valeur` (module, timestamp, size_of_image), puis une ligne par symbole, triee par adresse :
-    RVA_hex <tab> taille <tab> Classe::Fonction <tab> signature complete (vide si le PDB n'a pas de symbole public)
-Plusieurs noms a la MEME adresse = fonctions identiques fusionnees par l'editeur de liens (ICF) : espionner l'une = espionner toutes.
-Module utilisable aussi depuis un autre script : load(), find(), at().
+.tsv format: `# key=value` lines (module, timestamp, size_of_image), then one line per symbol, sorted by address:
+    RVA_hex <tab> size <tab> Class::Function <tab> full signature (empty if the PDB has no public symbol)
+Several names at the SAME address = identical functions folded by the linker (ICF): spying on one = spying on all of them.
+Also usable as a module from another script: load(), find(), at().
 """
 import bisect, ctypes, fnmatch, os, sys
 from ctypes import wintypes
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 def _default_dll():
-    """<DevKit>/Projects/ShooterGame/Binaries/Win64/UE4Editor-ShooterGame.dll ; DevKit = ARK_DEVKIT_ROOT, sinon l'editeur qui tourne."""
+    """<DevKit>/Projects/ShooterGame/Binaries/Win64/UE4Editor-ShooterGame.dll; DevKit = ARK_DEVKIT_ROOT, otherwise the running
+    editor, otherwise the path recorded in the function table by the last 'build' (so 'find' works with the DevKit closed)."""
     root = os.environ.get("ARK_DEVKIT_ROOT")
+    if not root:
+        try:
+            with open(os.path.join(HERE, "..", "cache", "syms_editor.tsv"), encoding="utf-8") as f:
+                for line in f:
+                    if not line.startswith("#"):
+                        break
+                    if line.startswith("# path=") and os.path.isfile(line[7:].strip()):
+                        return line[7:].strip()
+        except OSError:
+            pass
     if not root:
         try:
             import subprocess
@@ -46,7 +57,7 @@ class SYMBOL_INFO(ctypes.Structure):
 
 
 def _enum(dll, options, wanted_tags):
-    """Une passe dbghelp : rend [(rva, taille, nom)] pour les symboles dont le Tag est dans wanted_tags."""
+    """One dbghelp pass: returns [(rva, size, name)] for the symbols whose Tag is in wanted_tags."""
     import pefile
     dbg = ctypes.WinDLL("dbghelp.dll"); k32 = ctypes.WinDLL("kernel32.dll")
     CB = ctypes.WINFUNCTYPE(wintypes.BOOL, ctypes.POINTER(SYMBOL_INFO), wintypes.ULONG, ctypes.c_void_p)
@@ -61,11 +72,11 @@ def _enum(dll, options, wanted_tags):
     h = wintypes.HANDLE(k32.GetCurrentProcess())
     dbg.SymSetOptions(options)
     if not dbg.SymInitialize(h, os.path.dirname(dll).encode("mbcs"), False):
-        raise SystemExit("SymInitialize a echoue (%d)" % k32.GetLastError())
+        raise SystemExit("SymInitialize failed (%d)" % k32.GetLastError())
     try:
         size = pefile.PE(dll, fast_load=True).OPTIONAL_HEADER.SizeOfImage
         if not dbg.SymLoadModuleEx(h, None, dll.encode("mbcs"), None, BASE, size, None, 0):
-            raise SystemExit("SymLoadModuleEx a echoue (%d) - le .pdb est-il a cote de la DLL ?" % k32.GetLastError())
+            raise SystemExit("SymLoadModuleEx failed (%d) - is the .pdb next to the DLL?" % k32.GetLastError())
         out = []; name_off = SYMBOL_INFO.Name.offset
 
         def cb(psi, _sz, _ctx):
@@ -75,14 +86,14 @@ def _enum(dll, options, wanted_tags):
                 out.append((si.Address - BASE, si.Size, name))
             return True
         if not dbg.SymEnumSymbols(h, BASE, b"*", CB(cb), None):
-            raise SystemExit("SymEnumSymbols a echoue (%d)" % k32.GetLastError())
+            raise SystemExit("SymEnumSymbols failed (%d)" % k32.GetLastError())
         return out
     finally:
         dbg.SymCleanup(h)
 
 
 def _undecorate(names):
-    """Noms decores (?Fn@Classe@@...) -> signature complete lisible."""
+    """Decorated names (?Fn@Class@@...) -> full readable signature."""
     dbg = ctypes.WinDLL("dbghelp.dll")
     dbg.UnDecorateSymbolName.argtypes = [ctypes.c_char_p, ctypes.c_char_p, wintypes.DWORD, wintypes.DWORD]
     dbg.UnDecorateSymbolName.restype = wintypes.DWORD
@@ -90,7 +101,7 @@ def _undecorate(names):
     for n in names:
         if not n.startswith("?"):
             continue
-        # 0x0000 = complet ; on retire seulement les mots inutiles (__ptr64, public:/protected:, __cdecl) apres coup.
+        # 0x0000 = complete; only the useless words (__ptr64, public:/protected:, __cdecl) are removed afterwards.
         k = dbg.UnDecorateSymbolName(n.encode("latin-1", "replace"), buf, len(buf), 0)
         if k:
             s = buf.value.decode("latin-1", "replace")
@@ -104,8 +115,8 @@ def build(dll=DEFAULT_DLL, out=DEFAULT_TSV):
     import pefile
     pe = pefile.PE(dll, fast_load=True)
     stamp, size_img = pe.FILE_HEADER.TimeDateStamp, pe.OPTIONAL_HEADER.SizeOfImage
-    funcs = _enum(dll, 0x2, {5})                               # SYMOPT_UNDNAME ; Tag 5 = SymTagFunction (nom + taille)
-    pubs = _enum(dll, 0x4000, {10})                            # SYMOPT_PUBLICS_ONLY, noms DECORES ; Tag 10 = SymTagPublicSymbol
+    funcs = _enum(dll, 0x2, {5})                               # SYMOPT_UNDNAME; Tag 5 = SymTagFunction (name + size)
+    pubs = _enum(dll, 0x4000, {10})                            # SYMOPT_PUBLICS_ONLY, DECORATED names; Tag 10 = SymTagPublicSymbol
     sig_by_dec = _undecorate({p[2] for p in pubs})
     sigs = {}                                                  # rva -> [signatures]
     for rva, _sz, dec in pubs:
@@ -118,17 +129,17 @@ def build(dll=DEFAULT_DLL, out=DEFAULT_TSV):
             continue
         seen.add((rva, name))
         cands = sigs.get(rva, [])
-        # A une adresse partagee (ICF), on prend la signature qui contient ce nom ; sinon la seule disponible.
+        # At a shared address (ICF), take the signature that contains this name; otherwise the only one available.
         sig = next((c for c in cands if name + "(" in c), cands[0] if len(cands) == 1 else "")
         rows.append((rva, sz, name, sig))
     rows.sort()
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out, "w", encoding="utf-8", newline="\n") as f:
-        f.write("# module=%s\n# timestamp=%d\n# size_of_image=%d\n# functions=%d\n# with_signature=%d\n"
-                % (os.path.basename(dll), stamp, size_img, len(rows), sum(1 for r in rows if r[3])))
+        f.write("# module=%s\n# path=%s\n# timestamp=%d\n# size_of_image=%d\n# functions=%d\n# with_signature=%d\n"
+                % (os.path.basename(dll), os.path.abspath(dll), stamp, size_img, len(rows), sum(1 for r in rows if r[3])))
         for rva, sz, name, sig in rows:
             f.write("%X\t%d\t%s\t%s\n" % (rva, sz, name, sig))
-    print("ok : %d fonctions (%d avec signature, %d symboles publics) -> %s" % (len(rows), sum(1 for r in rows if r[3]), len(pubs), out))
+    print("ok: %d functions (%d with signature, %d public symbols) -> %s" % (len(rows), sum(1 for r in rows if r[3]), len(pubs), out))
 
 
 class Table:
@@ -150,7 +161,7 @@ class Table:
         self.size_of_image = int(self.meta.get("size_of_image", "0"))
 
     def find(self, pattern, limit=0):
-        """Motif facon fichier (* et ?), sans casse, sur Classe::Fonction. Sans joker = nom exact OU fin de nom (::Fonction)."""
+        """File-style pattern (* and ?), case-insensitive, on Class::Function. No wildcard = exact name OR name ending (::Function)."""
         pat = pattern.strip().lower()
         out = []
         if not any(ch in pat for ch in "*?["):
@@ -165,12 +176,12 @@ class Table:
         return out[:limit] if limit else out
 
     def at(self, rva):
-        """Fonction qui contient cette adresse : (rva_debut, taille, nom, signature, decalage) ou None."""
+        """Function that contains this address: (start_rva, size, name, signature, offset) or None."""
         i = bisect.bisect_right(self.rvas, rva) - 1
         if i < 0:
             return None
         start = self.rows[i][0]
-        # Plusieurs noms a la meme adresse : on rend le premier ; aliases() donne les autres.
+        # Several names at the same address: return the first one; aliases() gives the others.
         while i > 0 and self.rows[i - 1][0] == start:
             i -= 1
         r = self.rows[i]
@@ -213,15 +224,15 @@ def main():
         res = t.find(a[1])
         for rva, sz, name, sig in res[:limit]:
             others = [x for x in t.aliases(rva) if x != name]
-            print("%8X  %6d o  %s%s%s" % (rva, sz, sig or name, "" if sig else "   (pas de signature)",
-                                          ("   [meme adresse que %d autre(s)]" % len(others)) if others else ""))
-        print("%d fonction(s)%s" % (len(res), "" if len(res) <= limit else " (%d affichees)" % limit))
+            print("%8X  %6d B  %s%s%s" % (rva, sz, sig or name, "" if sig else "   (no signature)",
+                                          ("   [same address as %d other(s)]" % len(others)) if others else ""))
+        print("%d function(s)%s" % (len(res), "" if len(res) <= limit else " (%d shown)" % limit))
         return 0
     for x in a[1:]:
         if x.startswith("--"):
             break
         r = t.at(int(x, 16))
-        print("%s -> %s" % (x, ("%s + 0x%X  (debut %X, %d o)" % (r[2], r[4], r[0], r[1])) if r else "hors de toute fonction connue"))
+        print("%s -> %s" % (x, ("%s + 0x%X  (start %X, %d B)" % (r[2], r[4], r[0], r[1])) if r else "outside any known function"))
     return 0
 
 

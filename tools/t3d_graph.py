@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""t3d_graph.py - lit un export T3D du DevKit (obj export type=Object name=<objet> file=x.t3d) et le rend exploitable :
-  - parse(path)            : arbre d'objets (classe, nom, proprietes, sous-objets)
-  - obj_to_dict(obj)       : arbre -> dict JSON-able
-  - flatten(obj)/diff(a,b) : proprietes aplaties "Sous/Objet/Prop(3)" et diff entre deux objets (ex. CDO enfant / parent)
-  - Graph(root)            : vue "graph Blueprint" (noeuds, pins, liens) ; graph_to_dict(g) ; pseudo(g) -> texte
-CLI : python t3d_graph.py <fichier.t3d> [--raw | --json]
+"""t3d_graph.py - reads a DevKit T3D export (obj export type=Object name=<object> file=x.t3d) and makes it usable:
+  - parse(path)            : object tree (class, name, properties, subobjects)
+  - obj_to_dict(obj)       : tree -> JSON-able dict
+  - flatten(obj)/diff(a,b) : flattened properties "Sub/Object/Prop(3)" and diff between two objects (e.g. child / parent CDO)
+  - Graph(root)            : "Blueprint graph" view (nodes, pins, links); graph_to_dict(g); pseudo(g) -> text
+CLI: python t3d_graph.py <file.t3d> [--raw | --json]
 """
 import json
 import re
@@ -78,7 +78,7 @@ def parse(path):
 
 
 def first(root):
-    """l'objet exporte (premier enfant de la racine)"""
+    """the exported object (first child of the root)"""
     return next(iter(root.children.values()))
 
 
@@ -95,7 +95,7 @@ def obj_to_dict(o):
 
 
 def flatten(o, prefix=''):
-    """{'Sub/Prop(3)': valeur} sur tout l'arbre (racine exclue du prefixe)"""
+    """{'Sub/Prop(3)': value} over the whole tree (root left out of the prefix)"""
     out = {}
     for k, v in o.props.items():
         if isinstance(v, dict):
@@ -109,7 +109,7 @@ def flatten(o, prefix=''):
 
 
 def diff(a, b):
-    """a = enfant, b = parent (ou reference). Renvoie only_a / only_b / changed"""
+    """a = child, b = parent (or reference). Returns only_a / only_b / changed"""
     fa, fb = flatten(a), flatten(b)
     return {
         'only_a': {k: fa[k] for k in fa if k not in fb},
@@ -131,7 +131,7 @@ def last(s):
 
 
 def parse_struct(s):
-    """(A=1,B="x",C=(..)) -> dict (1 niveau, valeurs brutes)"""
+    """(A=1,B="x",C=(..)) -> dict (1 level, raw values)"""
     s = s.strip()
     if not (s.startswith('(') and s.endswith(')')):
         return {}
@@ -178,7 +178,7 @@ class Pin:
         self.hidden = o.get('bHidden') == 'True'
         self.links = []
         for l in o.arr('LinkedTo'):
-            mm = re.search(r"([\w]+)\.(EdGraphPin_[\w]+)", l)   # noms de noeuds/pins libres (nos noeuds colles : DK<hex>_..., EdGraphPin_DK<hex>_n)
+            mm = re.search(r"([\w]+)\.(EdGraphPin_[\w]+)", l)   # free node/pin names (our pasted nodes: DK<hex>_..., EdGraphPin_DK<hex>_n)
             if mm:
                 self.links.append((mm.group(1), mm.group(2)))
 
@@ -316,7 +316,7 @@ class Graph:
         self.name = g.name
         self.nodes = {}
         for cn, co in g.children.items():
-            if cn.startswith('K2Node') or cn.startswith('EdGraphNode') or (co.cls or '').startswith(('K2Node', 'EdGraphNode')):   # noeuds colles par la DLL : nom DK<hex>_..., classe K2Node_*
+            if cn.startswith('K2Node') or cn.startswith('EdGraphNode') or (co.cls or '').startswith(('K2Node', 'EdGraphNode')):   # nodes pasted by the DLL: name DK<hex>_..., class K2Node_*
                 self.nodes[cn] = Node(co)
         self.pinowner = {}
         for n in self.nodes.values():
@@ -368,7 +368,7 @@ def expr(g, pin, depth=0, seen=None):
         if pin.cat == 'object' and pin.name == 'self':
             return 'self'
         if pin.cat in ('string', 'text', 'name', 'object', 'class'):
-            return '(vide)'
+            return '(empty)'
         if pin.cat in ('int', 'float', 'byte'):
             return '0'
         return '?'
@@ -409,7 +409,7 @@ ENTRY_KINDS = ('Event', 'CustomEvent', 'FunctionEntry', 'Tunnel', 'InputAction',
 
 
 def pseudo(g):
-    """pseudo-code texte : suit les pins exec depuis chaque entree, expressions pures en ligne"""
+    """text pseudo-code: follows the exec pins from each entry, pure expressions inline"""
     out = []
     entries = [n for n in g.nodes.values() if n.cls.replace('K2Node_', '') in ENTRY_KINDS and not n.exec_ins()]
     entries.sort(key=lambda n: (n.posy, n.posx))
@@ -418,7 +418,7 @@ def pseudo(g):
     def emit(n, ind, via=''):
         pad = '  ' * ind
         if n.name in visited:
-            out.append('%s%s-> (retour vers %s [%s])' % (pad, via, n.label(), n.name))
+            out.append('%s%s-> (back to %s [%s])' % (pad, via, n.label(), n.name))
             return
         visited.add(n.name)
         c = n.cls.replace('K2Node_', '')
@@ -447,7 +447,7 @@ def pseudo(g):
                 if tgt:
                     emit(tgt.node, ind + 2)
             else:
-                out.append('%s  [%s] -> (rien)' % (pad, p.name))
+                out.append('%s  [%s] -> (nothing)' % (pad, p.name))
 
     for e in entries:
         out.append('')
@@ -456,7 +456,7 @@ def pseudo(g):
     orphans = [n for n in g.nodes.values() if n.name not in visited and not n.is_pure()]
     if orphans:
         out.append('')
-        out.append('--- noeuds exec NON atteints depuis une entree (deconnectes) ---')
+        out.append('--- exec nodes NOT reached from an entry (disconnected) ---')
         for n in sorted(orphans, key=lambda n: (n.posy, n.posx)):
             if n.name not in visited:
                 emit(n, 0)
@@ -482,5 +482,5 @@ if __name__ == '__main__':
         print(json.dumps(graph_to_dict(g) if g.nodes else obj_to_dict(first(root)), indent=1, ensure_ascii=False))
     else:
         g = Graph(root)
-        print('### Graph %s : %d noeuds  (%s)' % (g.name, len(g.nodes), path))
+        print('### Graph %s : %d nodes  (%s)' % (g.name, len(g.nodes), path))
         print(raw(g) if '--raw' in sys.argv else pseudo(g))

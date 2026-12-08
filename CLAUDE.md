@@ -59,6 +59,9 @@ for a single item.
    `cheat summon <Asset>_C` or `cheat giveitem "Blueprint'/Game/Mods/<ModName>/<Item>.<Item>'" 1 0 0`. The short class
    name works only if the asset is loaded in the editor. `cheat god` keeps the tester alive; `cheat gmsummon "<Dino>_C" 50`
    spawns a tamed level-50 dino that does not fight back.
+8. By default PIE uses the vanilla PrimalGameData, so singleton actors and other PGD entries of the mod do not run.
+   To test them, ask the user to open a small test map (for example `TestMapArea`) and set the mod's PGD in
+   **World Settings → Primal Game Data Override**, without saving that vanilla map. Do not spawn the singleton by hand.
 
 ## Recipes that are known to work
 
@@ -70,8 +73,8 @@ Learned on real mods built with this tool. Start from a vanilla asset that alrea
 - **New engram** (`EngramEntry_*`, duplicate a vanilla one): `BluePrintEntry` → your item, `RequiredCharacterLevel`,
   `RequiredEngramPoints`, and **check the inherited values**: `EngramRequirementSets=()` (otherwise another engram is
   required first and the button stays greyed), `bGiveBlueprintToPlayerInventory=True` for hand-crafted items. An engram
-  must be learned in the inventory before the item exists anywhere; creative mode hides these bugs. Engrams and PGD
-  changes cannot be tested in PIE (PIE uses the vanilla PGD): they need a cook.
+  must be learned in the inventory before the item exists anywhere; creative mode hides these bugs. Engrams have only
+  been proven in a cooked mod.
 - **New weapon**: duplicate a vanilla `Weap*` with an empty EventGraph (for example
   `/Game/PrimalEarth/CoreBlueprints/Weapons/WeapMachinedPistol`), set `ProjectileClass` or `InstantConfig.DamageType`,
   rewrite `WeaponConfig` in full. Infinite ammo without reload: `bInfiniteAmmo=True, bNeverReload=True,
@@ -115,7 +118,7 @@ asked. Never poll in a fast loop while the user plays (it drops the game below 1
   stops. Only for Blueprints compiled in this DevKit (not cooked mods). Compile outside PIE first if node names are missing.
 - `devkit_native_spy`: game C++ functions. `action=find` first (no DevKit needed) to choose a FEW precise functions,
   then `start`, `read` with `reset=true` right before the user's action, then `stop`. Needs the function table once:
-  `python tools/editor_syms.py build`. Check `removed == hooked` and `bytes_differ == 0` after `stop`.
+  `python tools/editor_syms.py build` with the DevKit open (a few seconds). Check `removed == hooked` and `bytes_differ == 0` after `stop`.
 - `devkit_call_function`: always `dry_run=true` first to read the signature. Prefer static library functions
   (`/Script/ShooterGame.VictoryCore`, `/Script/Engine.KismetMathLibrary`) and objects of the PIE worlds. On an editor-world
   actor the call does nothing. Functions whose name contains save/delete/rename/upload/cook/quit/exit/shutdown/restart/
@@ -127,39 +130,39 @@ asked. Never poll in a fast loop while the user plays (it drops the game below 1
   `devkit_raw` call), remember: **a mod using an unlocked function fails to cook**. Use unlocked functions only to read
   and test in PIE, never in a mod that will be shipped.
 
-## NEVER do this (each one crashed or froze the DevKit for real)
+## NEVER do this (crashes, freezes and traps)
 
-- **Compile a Blueprint while PIE is running** -> assertion, editor crash. Stop PIE first (`devkit_pie stop`, after asking).
-- **Compile an AnimBlueprint with `devkit_compile_blueprint`** -> the DevKit freezes. The user compiles it by hand.
-- **`obj list class=EdGraphPin` / `EdGraphNode` / `K2Node_*` without a narrow filter** -> over a million objects written
+Items marked (crash) or (freeze) really happened; the others are precautions learned the hard way.
+
+- (crash) **Compile a Blueprint while PIE is running** -> assertion, editor crash. Stop PIE first (`devkit_pie stop`, after asking).
+- (freeze) **Compile an AnimBlueprint with `devkit_compile_blueprint`** -> the DevKit freezes. The user compiles it by hand.
+- (freeze) **`obj list class=EdGraphPin` / `EdGraphNode` / `K2Node_*` without a narrow filter** -> over a million objects written
   to the log, editor frozen 15 to 60 minutes, cannot be cancelled. `package=` does not filter sub-objects of a level.
   Never run any `obj list` that may return a huge number of objects.
-- **Execute console command names in bulk** (for example every `r.*` name from `DumpConsoleCommands` "to read the
+- (crash) **Execute console command names in bulk** (for example every `r.*` name from `DumpConsoleCommands` "to read the
   value"): typing a COMMAND name runs it; one of them (`r.ListSceneColorMaterials`) killed the editor.
-- **Set `r.GroundClutterRadius` above 20000** -> render thread assertion at the next PIE/map load.
-- **Load a cooked asset** (a mod downloaded from the Workshop copied into Content) in the DevKit -> assertion
+- (crash) **Set `r.GroundClutterRadius` above 20000** -> render thread assertion at the next PIE/map load.
+- (crash) **Load a cooked asset** (a mod downloaded from the Workshop copied into Content) in the DevKit -> assertion
   "Invalid generated class", the editor dies and the file stays locked. Cooked assets are not editable.
 - **Load `TheIsland.umap` (or any huge vanilla map) to analyze it** -> minutes of loading and gigabytes of memory.
   Read what you need from loaded Blueprints instead, and ask the user before opening any map.
-- **`new_map` while a vanilla sub-level is open on its own** (for example `LandscapeSublevel`) -> fatal error. Ask the
+- (crash) **`new_map` while a vanilla sub-level is open on its own** (for example `LandscapeSublevel`) -> fatal error. Ask the
   user to restart the DevKit on its default map first.
-- **`set_property` on a live UI object during PIE** (for example the character creation screen `SpawnUI_C_0`) ->
+- (crash) **`set_property` on a live UI object during PIE** (for example the character creation screen `SpawnUI_C_0`) ->
   access violation at the next frame. Only write to assets and class defaults, never to live widgets.
 - **Write anything while the user is in PIE**, or stop their PIE without asking.
 - **Call an engine/editor function you do not understand with `devkit_call_function`** -> an engine assertion cannot be
-  caught and kills the editor. Stick to game functions in PIE and math/library helpers.
+  caught and would kill the editor. Stick to game functions in PIE and math/library helpers.
 - **Leave a spy or the tracer running** while compiling or closing: always `stop`.
 - **Replace the DLL while the DevKit is open**: the file is locked, the copy fails silently or you test the old DLL.
   Close the DevKit, copy, restart, compare the file dates.
 
-Not a crash but a freeze the user causes: clicking inside the black console window of the DevKit puts it in
+(freeze) Caused by the user, not by you: clicking inside the black console window of the DevKit puts it in
 "Select" mode and pauses the whole editor. Tell the user to press Escape in that window.
-Known vanilla crash unrelated to mods: walking up to a mission terminal in PIE can crash the DevKit.
+(crash) Known vanilla crash unrelated to mods: walking up to a mission terminal in PIE crashed the DevKit.
 
 ## Rules that avoid wasted hours
 
-- **Never compile a Blueprint while PIE is running**: stop PIE first (`devkit_pie stop`), otherwise the editor crashes.
-- **Never run a write command during the user's PIE session**; ask before stopping their session.
 - `devkit_set_property` on a struct merges fields (write explicitly every field you want changed, including `False`);
   on an array it replaces the whole array (re-read it and write it back in full).
 - A property read back as empty (`''`) means False / 0 / empty, not "inherited default".
@@ -172,8 +175,7 @@ Known vanilla crash unrelated to mods: walking up to a mission terminal in PIE c
   must survive cooking. The editor (PIE) proves logic, only a cooked mod proves what ships.
 - Replication check without cooking: Play with "Number of Players" = 2 in the PIE settings. Solo play (no dedicated
   server) runs client and server on the same object: a server RPC must keep its own state variables.
-- Loading a dino Blueprint takes 1 to 2 minutes; AnimBlueprints must be compiled by the user in the editor, never with
-  `devkit_compile_blueprint` (it freezes the DevKit).
+- Loading a dino Blueprint takes 1 to 2 minutes the first time.
 - Map commands (`devkit_raw`): `landscape_export` of a big map answers "timeout" but keeps working (follow
   `devkitapi.log` next to the DLL); closing the DevKit with a landscape map loaded can crash at exit (nothing is lost).
   Ask the user before creating or saving any map.

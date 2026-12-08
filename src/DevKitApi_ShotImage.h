@@ -1,7 +1,7 @@
-// DevKitApi_ShotImage.h — image en memoire de la commande screenshot (2026-11-22) : reduction, mesure, encodage BMP et PNG.
-// AUCUNE dependance (ni moteur, ni Windows) : ce fichier se compile et se teste hors du DevKit.
-// PNG « de secours » : flux zlib en blocs NON compresses (stored) + CRC32 + Adler32 -> un vrai PNG lisible partout, plus gros
-// qu'un PNG compresse (3 octets par pixel). Sert seulement si l'encodeur PNG du moteur (FImageUtils::CompressImageArray) echoue.
+// DevKitApi_ShotImage.h - in-memory image for the screenshot command (2026-11-22): downscaling, measuring, BMP and PNG encoding.
+// NO dependency (neither engine nor Windows): this file compiles and can be tested outside the DevKit.
+// "Fallback" PNG: zlib stream in UNCOMPRESSED (stored) blocks + CRC32 + Adler32 -> a real PNG readable everywhere, larger
+// than a compressed PNG (3 bytes per pixel). Used only if the engine's PNG encoder (FImageUtils::CompressImageArray) fails.
 #pragma once
 #include <cstdint>
 #include <cstring>
@@ -9,10 +9,10 @@
 #include <algorithm>
 
 namespace shotimg {
-    // Un uint32 par pixel, octets B,G,R,A en memoire (= FColor et DIB 32 bits), lignes de haut en bas.
+    // One uint32 per pixel, bytes B,G,R,A in memory (= FColor and 32-bit DIB), rows from top to bottom.
     struct Image { int w = 0, h = 0; std::vector<uint32_t> px; };
 
-    // Reduction par moyenne de zone a la largeur tw (ne fait rien si tw <= 0 ou tw >= largeur).
+    // Area-average downscale to width tw (does nothing if tw <= 0 or tw >= width).
     static void Downscale(Image& img, int tw)
     {
         if (tw <= 0 || tw >= img.w) return;
@@ -34,7 +34,7 @@ namespace shotimg {
         img.px.swap(out); img.w = tw; img.h = th;
     }
 
-    // Luminosite moyenne (0-255) ; force aussi l'alpha a 255 (le canal alpha du rendu est quelconque).
+    // Mean luminance (0-255); also forces alpha to 255 (the render's alpha channel is arbitrary).
     static double FinishAndMeasure(Image& img)
     {
         double sum = 0;
@@ -49,7 +49,7 @@ namespace shotimg {
     static void PutLE32(std::vector<uint8_t>& v, uint32_t x) { PutLE16(v, x & 0xFFFF); PutLE16(v, x >> 16); }
     static void PutBE32(std::vector<uint8_t>& v, uint32_t x) { v.push_back((uint8_t)(x >> 24)); v.push_back((uint8_t)(x >> 16)); v.push_back((uint8_t)(x >> 8)); v.push_back((uint8_t)x); }
 
-    // BMP 24 bits (lignes de bas en haut, completees a 4 octets).
+    // 24-bit BMP (rows from bottom to top, padded to 4 bytes).
     static void EncodeBmp(const Image& img, std::vector<uint8_t>& out)
     {
         const uint32_t stride = ((uint32_t)img.w * 3 + 3) & ~3u, dataSize = stride * (uint32_t)img.h;
@@ -84,18 +84,18 @@ namespace shotimg {
         if (n) out.insert(out.end(), data, data + n);
         PutBE32(out, Crc32(&out[start], n + 4));
     }
-    // PNG RGB 8 bits, donnees non compressees (blocs « stored » de 65 535 octets au plus).
+    // 8-bit RGB PNG, uncompressed data ("stored" blocks of at most 65,535 bytes).
     static void EncodePngStored(const Image& img, std::vector<uint8_t>& out)
     {
         const size_t rowLen = 1 + (size_t)img.w * 3, rawLen = rowLen * (size_t)img.h;
         std::vector<uint8_t> raw(rawLen);
         for (int y = 0; y < img.h; ++y) {
-            uint8_t* d = &raw[(size_t)y * rowLen]; *d++ = 0;                 // filtre 0 (None)
+            uint8_t* d = &raw[(size_t)y * rowLen]; *d++ = 0;                 // filter 0 (None)
             const uint32_t* s = &img.px[(size_t)y * img.w];
             for (int x = 0; x < img.w; ++x) { *d++ = (uint8_t)(s[x] >> 16); *d++ = (uint8_t)(s[x] >> 8); *d++ = (uint8_t)s[x]; }   // R,G,B
         }
         std::vector<uint8_t> z; z.reserve(rawLen + rawLen / 65535 * 5 + 16);
-        z.push_back(0x78); z.push_back(0x01);                                // en-tete zlib (deflate, fenetre 32 Ko)
+        z.push_back(0x78); z.push_back(0x01);                                // zlib header (deflate, 32 KB window)
         uint32_t a = 1, b = 0;                                               // Adler32
         size_t pos = 0;
         do {

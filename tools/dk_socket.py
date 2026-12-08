@@ -21,11 +21,11 @@ def set_prop(obj, prop, value, cdo=True):
     return send({"cmd": "set_property", "object": obj, "property": prop, "value": value, "index": 0, "cdo": cdo})
 
 def pie_running():
-    """True si un monde PIE (UEDPIE_) est charge dans l'editeur."""
+    """True if a PIE world (UEDPIE_) is loaded in the editor."""
     r = send({"cmd": "exec", "command": "obj list class=World", "to_log": False})
     return "UEDPIE_" in ((r.get("result") or {}).get("output") or "")
 
 def assert_no_pie():
-    """A appeler en tete de tout script qui ECRIT (compile, set_property, save...). Leve si un PIE tourne."""
+    """Call at the start of any script that WRITES (compile, set_property, save...). Raises if PIE is running."""
     if pie_running():
-        raise SystemExit("PIE EN COURS : aucune ecriture tant que l'utilisateur n'a pas ferme le Play In Editor.")
+        raise SystemExit("PIE RUNNING: no writes until the user has closed Play In Editor.")

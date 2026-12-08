@@ -120,8 +120,9 @@ Or add it by hand to `~/.claude.json` (or to a project `.mcp.json`):
 }
 ```
 
-`ARK_DEVKIT_ROOT` is optional: it only tells the server where to find `ShooterGame.log`, which the Blueprint reading
-tools use to recover outputs that the editor truncates. Two other optional variables: `DEVKITAPI_CACHE` (where T3D
+`ARK_DEVKIT_ROOT` is optional: it tells the server where the DevKit is installed, to read `ShooterGame.log` (the
+Blueprint reading tools use it to recover outputs that the editor truncates) and the game's PDB (`devkit_native_spy`).
+When it is not set, the folder is deduced from the running `UE4Editor.exe`. Two other optional variables: `DEVKITAPI_CACHE` (where T3D
 exports are cached, default `<repo>\cache\t3d`) and `DEVKITAPI_OUT_ROOT` (the only folder where tools may write
 `out_file` results, default the repository).
 
@@ -163,7 +164,10 @@ as long as the Blueprint is loaded in the editor).
   actor that runs once per server, `ExtraResources` for anything nothing else references (a custom dino, an animation).
   An asset the PGD does not reach is silently left out of the cooked mod.
 - **An engram per craftable item**, with the inherited requirements cleared (`EngramRequirementSets=()`) and
-  `bGiveBlueprintToPlayerInventory=True` for hand-crafted items. Engrams only show up in a cooked mod, not in PIE.
+  `bGiveBlueprintToPlayerInventory=True` for hand-crafted items. Engrams have only been proven in a cooked mod.
+- **Testing the PGD in Play In Editor**: by default PIE uses the vanilla PrimalGameData. Open a small test map (for
+  example `TestMapArea`), and in **World Settings → Primal Game Data Override** pick your mod's PGD: PIE then runs your
+  singleton actors and the rest of your PGD as if the mod were loaded. Do not save that change to the vanilla map.
 - **Cooking**: in the DevKit, Steam Upload → pick the mod folder → cook, then add the mod to your server or client.
   Logic can be tested in Play In Editor first; what actually ships is only proven by a cooked mod.
 
@@ -202,6 +206,9 @@ Commands available through `devkit_raw` only (JSON `{"cmd":"..."}`):
 | `set_actor_location`, `recapture_sky` | move an actor of the map, recapture a sky light |
 | `unlock_bp` | makes the game's hidden native functions and properties usable in Blueprints (see the warning in section 5b) |
 
+The socket protocol is one JSON object per line in, one per line out (`{"cmd":"ping"}` → `{"ok":true,"result":"pong"}`).
+`tools/dk_socket.py` is a 30-line client you can use from your own scripts, and `tools/ping.py` a command-line tester.
+
 ## 5b. Debugging during Play In Editor
 
 The usual loop: you press Play and do the thing that does not work; Claude watches.
@@ -210,8 +217,9 @@ The usual loop: you press Play and do the thing that does not work; Claude watch
   never fired (for example a `BPActivated` whose `bUseBP...` switch is off).
 - "The event fires but the effect does not show" → `devkit_trace`: the node where the execution stops is the culprit.
 - "How does the game do X?" → `devkit_native_spy` on a few candidate functions (`action=find` first), do the action,
-  read the timeline. Build its function table once with `python tools\editor_syms.py build` (reads the DevKit's own
-  PDB, takes a few minutes).
+  read the timeline. Build its function table once with `python tools\editor_syms.py build` while the DevKit is open (or with
+  `ARK_DEVKIT_ROOT` set); it reads the DevKit's own PDB and takes a few seconds. After that, `action=find` also works
+  with the DevKit closed.
 - "Does this function do what I think?" → `devkit_call_function` with `dry_run=true` (signature), then the real call.
 - "Did it work?" → `devkit_screenshot`, and Claude reads the image.
 
@@ -224,8 +232,6 @@ unlocked function makes the cook fail ("should not be called from a Blueprint").
 `devkit_raw '{"cmd":"unlock_bp","dry_run":true}'`, or create an empty file `DevKitApi_unlock_on.txt` next to the DLL to
 run it at every startup. Never ship a mod that uses an unlocked function.
 
-The socket protocol is one JSON object per line in, one per line out (`{"cmd":"ping"}` → `{"ok":true,"result":"pong"}`).
-`tools/dk_socket.py` is a 30-line client you can use from your own scripts, and `tools/ping.py` a command-line tester.
 
 ## 6. How it works (for the curious)
 
@@ -247,8 +253,9 @@ The socket protocol is one JSON object per line in, one per line out (`{"cmd":"p
   `devkit_call_function` refuses any function whose name contains save, delete, rename, upload, cook, quit, exit,
   shutdown, restart, consolecommand, execcommand or package.
   The socket listens on `127.0.0.1` only (no network exposure) and has no authentication: any program running on
-  your own machine while the DevKit is open could send it commands, within the whitelist. Do not change the bind
-  address to expose it on a network.
+  your own machine while the DevKit is open can send it commands. Writes to assets stay limited to the whitelist, but
+  `devkit_call_function`, the spies and `devkit_exec` (editor console commands) are not covered by the whitelist. Only
+  run trusted programs while the DevKit is open, and do not change the bind address to expose it on a network.
 
 ## 7. Rebuilding the DLL (optional)
 
@@ -315,7 +322,8 @@ tools/ping.py          command-line tester
 tools/check_dll.py     verifies a rebuilt DLL
 tools/editor_syms.py   builds the game function table from the DevKit's PDB (needed once by devkit_native_spy)
 tools/native_spy.py    pattern -> addresses, safety checks and argument decoding for devkit_native_spy
-tools/test_*.py        self-tests of call_function, screenshot, spy and native_spy (read their header before running)
+tools/test_*.py        self-tests of call_function, screenshot, spy and native_spy (read their header before running;
+                       the spy and screenshot tests need a running PIE)
 ```
 
 ## License

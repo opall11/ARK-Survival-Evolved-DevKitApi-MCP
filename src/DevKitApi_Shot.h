@@ -1,49 +1,49 @@
-// DevKitApi_Shot.h — commande screenshot (2026-11-22) : capture l'image du jeu pendant un Play In Editor et l'ecrit
-// dans un fichier (.png ou .bmp), pour que Claude VOIE le resultat d'un mod (HighResShot sort noir avec TrueSky).
-//   {"cmd":"screenshot","out":"C:\\...\\essai.png","method":"auto|viewport|window","max_width":1280,"world":"<monde PIE>","crop":true}
-// - method "viewport" : lit les pixels de la texture du viewport du jeu (FRenderTarget::ReadPixels) = l'image 3D + le HUD
-//   Canvas, a la resolution de rendu, SANS les widgets Slate/UMG. Marche fenetre masquee.
-// - method "window"   : photographie la fenetre Windows qui contient le jeu (PrintWindow + PW_RENDERFULLCONTENT) = ce que l'utilisateur
-//   voit, widgets compris ; recadree sur le viewport du jeu quand sa geometrie Slate est coherente ("crop":false = fenetre entiere).
-// - method "auto" (defaut) : viewport, puis window si le viewport est impossible ou noir.
-// - max_width : reduit l'image (moyenne de zone) si elle est plus large ; 0 = taille reelle.
-// - Reponse : file, width/height, src_width/src_height, method, format, bytes, mean_luma (0-255), black, tried, world.
+// DevKitApi_Shot.h - screenshot command (2026-11-22): captures the game image during a Play In Editor and writes it
+// to a file (.png or .bmp), so that Claude can SEE the result of a mod (HighResShot comes out black with TrueSky).
+//   {"cmd":"screenshot","out":"C:\\...\\test.png","method":"auto|viewport|window","max_width":1280,"world":"<PIE world>","crop":true}
+// - method "viewport": reads the pixels of the game viewport texture (FRenderTarget::ReadPixels) = the 3D image + the Canvas
+//   HUD, at render resolution, WITHOUT Slate/UMG widgets. Works with the window hidden.
+// - method "window"  : grabs the Windows window that contains the game (PrintWindow + PW_RENDERFULLCONTENT) = what the user
+//   sees, widgets included; cropped to the game viewport when its Slate geometry is consistent ("crop":false = whole window).
+// - method "auto" (default): viewport, then window if the viewport is impossible or black.
+// - max_width: shrinks the image (area average) if it is wider; 0 = actual size.
+// - Reply: file, width/height, src_width/src_height, method, format, bytes, mean_luma (0-255), black, tried, world.
 //
-// PREUVES (desassemblage capstone de UE4Editor-Engine.dll / SlateCore / Core, tools\disasm_rva.py, 2026-11-22) :
-//  - UWorld::GetGameViewport() [Engine 0xACDED0] = GEngine->GetWorldContextFromWorld(this)->GameViewport (+0x208) ;
-//    UWorld::GetGameViewportSceneViewport() [0xACDF00] = ce GameViewport->Viewport (+0xD0) = FViewport*. Les deux rendent
-//    nullptr pour un monde sans contexte ou sans viewport (monde serveur UEDPIE_1, monde editeur).
-//  - Le FViewport d'un PIE est un FSceneViewport = FViewportFrame(+0) + FViewport(+8) [GetViewport 0x4715C0]. ⚠️ Constate en
-//    PIE « dans le viewport de l'editeur » (lecture memoire, 2026-11-22) : le 1er mot du FViewport n'est PAS la vtable exportee
-//    ??_7FSceneViewport@@6BFRenderTarget@@@ mais une COPIE de cette vtable dans UE4Editor-LevelEditor.dll (ses slots sont
-//    des « jmp [import] » vers les methodes FSceneViewport d'Engine) ; en revanche le mot a -8 est bien
-//    ??_7FSceneViewport@@6BFViewportFrame@@@ d'Engine. On reconnait donc un FSceneViewport si l'UNE des deux vtables exportees
-//    est en place, et on n'appelle AUCUN slot virtuel : tout est lu par offset.
-//  - Offsets du FViewport (this = sous-objet FViewport) : RenderTargetTextureRHI +0x08 (FRenderTarget::GetRenderTargetTexture
+// EVIDENCE (capstone disassembly of UE4Editor-Engine.dll / SlateCore / Core, tools\disasm_rva.py, 2026-11-22):
+//  - UWorld::GetGameViewport() [Engine 0xACDED0] = GEngine->GetWorldContextFromWorld(this)->GameViewport (+0x208);
+//    UWorld::GetGameViewportSceneViewport() [0xACDF00] = that GameViewport->Viewport (+0xD0) = FViewport*. Both return
+//    nullptr for a world with no context or no viewport (server world UEDPIE_1, editor world).
+//  - The FViewport of a PIE is an FSceneViewport = FViewportFrame(+0) + FViewport(+8) [GetViewport 0x4715C0]. WARNING: observed in
+//    PIE "in the editor viewport" (memory read, 2026-11-22): the 1st word of the FViewport is NOT the exported vtable
+//    ??_7FSceneViewport@@6BFRenderTarget@@@ but a COPY of that vtable in UE4Editor-LevelEditor.dll (its slots are
+//    "jmp [import]" to Engine's FSceneViewport methods); however the word at -8 is indeed Engine's
+//    ??_7FSceneViewport@@6BFViewportFrame@@@. So an FSceneViewport is recognized if EITHER of the two exported vtables
+//    is in place, and NO virtual slot is called: everything is read by offset.
+//  - FViewport offsets (this = FViewport sub-object): RenderTargetTextureRHI +0x08 (FRenderTarget::GetRenderTargetTexture
 //    0xA1DEE0), ViewportRHI +0xB0, SizeX +0xB8, SizeY +0xBC (GetSizeXY = slot 2, 0x46E4A0), bUseSeparateRenderTarget +0x25A
-//    (FSceneViewport::BeginRenderFrame 0x10E0870 / EndRenderFrame 0x10F9000). Mesure en PIE dans l'editeur : texture non nulle,
-//    ViewportRHI nul, 1016x890, octet +0x25A = 1.
-//    Octet a 0 = le jeu dessine directement dans le backbuffer de sa fenetre : +0x08 n'est valable qu'ENTRE BeginRenderFrame et
-//    EndRenderFrame -> ReadPixels hors de ce moment lirait une texture nulle sur le fil de rendu (plantage non rattrapable).
-//    On REFUSE donc "viewport" si l'octet est a 0 ou si la texture est nulle, et on passe a "window".
-//  - FRenderTarget::ReadPixels(TArray<FColor>&, FReadSurfaceDataFlags, FIntRect) [0xA50610] : flags et rect passes par pointeur
-//    (structs > 8 o). FReadSurfaceDataFlags tel que construit par GetViewportScreenShot [0xA22870] : CubeFace=6 (+0),
+//    (FSceneViewport::BeginRenderFrame 0x10E0870 / EndRenderFrame 0x10F9000). Measured in PIE in the editor: texture not null,
+//    ViewportRHI null, 1016x890, byte +0x25A = 1.
+//    Byte at 0 = the game draws straight into its window's backbuffer: +0x08 is only valid BETWEEN BeginRenderFrame and
+//    EndRenderFrame -> ReadPixels outside that window would read a null texture on the render thread (uncatchable crash).
+//    So "viewport" is REFUSED if the byte is 0 or the texture is null, and we move on to "window".
+//  - FRenderTarget::ReadPixels(TArray<FColor>&, FReadSurfaceDataFlags, FIntRect) [0xA50610]: flags and rect passed by pointer
+//    (structs > 8 bytes). FReadSurfaceDataFlags as built by GetViewportScreenShot [0xA22870]: CubeFace=6 (+0),
 //    CompressionMode=0 (+4), bLinearToGamma=1 (+8), MaxDepthRange=16000.0 (+0xC), bOutputStencil=0 (+0x10), MipLevel=0 (+0x11).
-//  - Fenetre : FSceneViewport::FindWindow() [0x10FDC70, exportee sous le nom FindWindowW a cause de windows.h ; this =
-//    FSceneViewport* = FViewport* - 8 ; ViewportWidget +0x240 -> FSlateApplication::FindWidgetWindow] -> TSharedPtr<SWindow> ;
-//    SWindow::GetNativeWindow() [SlateCore 0x98BE0] -> TSharedPtr<FGenericWindow> (copie : compteur +0 du controleur
-//    incremente) ; FWindowsWindow::GetHWnd() [Core 0x328E50] = [this+0x28].
-//    ⚠️ UGameViewportClient::GetWindow() [0x10B0D0, TWeakPtr +0xE0] est VIDE en PIE dans l'editeur (constate) : repli seulement.
-//    FSceneViewport::GetWindow() rend nullptr dans ce build. Dernier repli : fenetre « UnrealWindow » du processus qui contient
-//    le centre du viewport (geometrie Slate, coordonnees bureau).
-//  - Recadrage : FSceneViewport::UpdateCachedGeometry [0x113C480] ecrit FSceneViewport+0x1E0 = CachedGeometry ; FGeometry
-//    (constructeur SlateCore 0x28F10) : Size +0, Scale +8, AbsolutePosition +0xC (espace bureau, mis a jour a chaque Tick).
-//    Mesure en PIE : Size 1016.0x889.5, Scale 1.00, AbsolutePosition (879.5,152.0) pour un viewport 1016x890, fenetre a (-8,-8).
-//    Utilise seulement si Size*Scale == taille du viewport (a 4 px pres) et si le rectangle tient dans la fenetre.
-//  - PNG : FImageUtils::CompressImageArray(W, H, TArray<FColor>&, TArray<uint8>&) [0x4FA5F0] (celle des captures du moteur ;
-//    echange R et B dans la source). Resultat vide -> PNG non compresse ecrit par la DLL (DevKitApi_ShotImage.h).
-//  - GDI (gdi32.dll) resolu par GetProcAddress : la table d'imports de la DLL ne change pas (check_dll.py).
-// ⚠️ Le processus du DevKit n'est pas « DPI aware » : tailles en pixels LOGIQUES (ecran 4K a 150 % -> fenetre 2576x1408).
+//  - Window: FSceneViewport::FindWindow() [0x10FDC70, exported under the name FindWindowW because of windows.h; this =
+//    FSceneViewport* = FViewport* - 8; ViewportWidget +0x240 -> FSlateApplication::FindWidgetWindow] -> TSharedPtr<SWindow>;
+//    SWindow::GetNativeWindow() [SlateCore 0x98BE0] -> TSharedPtr<FGenericWindow> (copy: the controller's counter at +0
+//    is incremented); FWindowsWindow::GetHWnd() [Core 0x328E50] = [this+0x28].
+//    WARNING: UGameViewportClient::GetWindow() [0x10B0D0, TWeakPtr +0xE0] is EMPTY in PIE in the editor (observed): fallback only.
+//    FSceneViewport::GetWindow() returns nullptr in this build. Last fallback: the process's "UnrealWindow" window that contains
+//    the viewport centre (Slate geometry, desktop coordinates).
+//  - Cropping: FSceneViewport::UpdateCachedGeometry [0x113C480] writes FSceneViewport+0x1E0 = CachedGeometry; FGeometry
+//    (SlateCore constructor 0x28F10): Size +0, Scale +8, AbsolutePosition +0xC (desktop space, updated every Tick).
+//    Measured in PIE: Size 1016.0x889.5, Scale 1.00, AbsolutePosition (879.5,152.0) for a 1016x890 viewport, window at (-8,-8).
+//    Used only if Size*Scale == viewport size (within 4 px) and the rectangle fits inside the window.
+//  - PNG: FImageUtils::CompressImageArray(W, H, TArray<FColor>&, TArray<uint8>&) [0x4FA5F0] (the one used by engine screenshots;
+//    swaps R and B in the source). Empty result -> uncompressed PNG written by the DLL (DevKitApi_ShotImage.h).
+//  - GDI (gdi32.dll) resolved through GetProcAddress: the DLL's import table does not change (check_dll.py).
+// WARNING: the DevKit process is not "DPI aware": sizes are in LOGICAL pixels (4K screen at 150 % -> 2576x1408 window).
 #pragma once
 #include <cstdint>
 #include <cmath>
@@ -56,7 +56,7 @@ namespace shot {
     using shotimg::Image;
     constexpr size_t    kVpTexture = 0x08, kVpSizeX = 0xB8, kVpSizeY = 0xBC, kVpSeparateRT = 0x25A;
     constexpr ptrdiff_t kVpToSceneViewport = -8;             // FViewport* = FSceneViewport* + 8
-    constexpr size_t    kSvCachedGeometry = 0x1E0;           // depuis le debut du FSceneViewport
+    constexpr size_t    kSvCachedGeometry = 0x1E0;           // from the start of the FSceneViewport
 
     struct TArrayRaw   { void* Data; int32_t Num; int32_t Max; };
     struct FIntRectRaw { int32_t MinX, MinY, MaxX, MaxY; };
@@ -86,8 +86,8 @@ namespace shot {
         CompressImageArray_t CompressImageArray = nullptr;
         GetSharedPtr_t       SvFindWindow = nullptr, GvcGetWindow = nullptr, SWindowGetNativeWindow = nullptr;
         GetHWnd_t            GetHWnd = nullptr;
-        void*                vtRenderTarget = nullptr;       // ??_7FSceneViewport@@6BFRenderTarget@@@   (mot +0 du FViewport)
-        void*                vtViewportFrame = nullptr;      // ??_7FSceneViewport@@6BFViewportFrame@@@  (mot -8 du FViewport)
+        void*                vtRenderTarget = nullptr;       // ??_7FSceneViewport@@6BFRenderTarget@@@   (word +0 of the FViewport)
+        void*                vtViewportFrame = nullptr;      // ??_7FSceneViewport@@6BFViewportFrame@@@  (word -8 of the FViewport)
         CreateCompatibleDC_t CreateCompatibleDC = nullptr;
         CreateDIBSection_t   CreateDIBSection = nullptr;
         SelectObject_t       SelectObject = nullptr;
@@ -135,7 +135,7 @@ namespace shot {
         void* vt0; void* vtFrame; bool isScene; void* texture; uint8_t separate; int sizeX, sizeY;
         float geoSizeX, geoSizeY, geoScale, geoAbsX, geoAbsY;
     };
-    // La geometrie Slate du viewport decrit-elle bien CE viewport ? (sinon : pas de recadrage, pas de recherche par point)
+    // Does the viewport's Slate geometry really describe THIS viewport? (otherwise: no cropping, no lookup by point)
     static bool GeoOk(const VpInfo& vi)
     {
         if (!vi.isScene) return false;
@@ -145,7 +145,7 @@ namespace shot {
             && std::fabs(vi.geoAbsX) < 100000.0f && std::fabs(vi.geoAbsY) < 100000.0f;
     }
 
-    // --- acces moteur isoles (pas d'objet C++ a destructeur a cote d'un __try) ---
+    // --- isolated engine accesses (no C++ object with a destructor next to a __try) ---
     static bool WorldPtrSEH(WorldGetPtr_t fn, const void* world, void** out)
     {
         __try { *out = fn(world); return true; }
@@ -160,7 +160,7 @@ namespace shot {
                 o->vtFrame = *(void**)((char*)vp + kVpToSceneViewport);
                 o->isScene = o->vtFrame == a->vtViewportFrame;
             }
-            if (!o->isScene) return true;                                 // pas un FSceneViewport : on ne lit RIEN d'autre
+            if (!o->isScene) return true;                                 // not an FSceneViewport: read NOTHING else
             o->texture  = *(void**)((char*)vp + kVpTexture);
             o->separate = *(uint8_t*)((char*)vp + kVpSeparateRT);
             o->sizeX    = *(int32_t*)((char*)vp + kVpSizeX);
@@ -181,8 +181,8 @@ namespace shot {
         __try { fn(w, h, src, dst); return true; }
         __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     }
-    // HWND d'un SWindow obtenu par `getWindow(self)` (TSharedPtr<SWindow> rendu par valeur). On rend nos references ; jamais
-    // la derniere (le moteur garde les siennes) -> on ne detruit rien d'ici.
+    // HWND of an SWindow obtained by `getWindow(self)` (TSharedPtr<SWindow> returned by value). We release our references; never
+    // the last one (the engine keeps its own) -> nothing is destroyed from here.
     static HWND HwndFromSEH(const Api* a, GetSharedPtr_t getWindow, void* self)
     {
         HWND h = nullptr;
@@ -199,7 +199,7 @@ namespace shot {
         __except (EXCEPTION_EXECUTE_HANDLER) { h = nullptr; }
         return h;
     }
-    // Dernier repli : la fenetre « UnrealWindow » visible de CE processus, la plus haute dans l'ordre d'empilement, qui contient le point.
+    // Last fallback: the visible "UnrealWindow" window of THIS process, topmost in z-order, that contains the point.
     struct FindByPoint { POINT pt; HWND found; };
     static BOOL CALLBACK EnumByPointProc(HWND h, LPARAM lp)
     {
@@ -214,7 +214,7 @@ namespace shot {
 
     static void FreeUE(void* p) { if (p && !Alloc().useCrt) Alloc().Free(p); }
 
-    // Lecture des pixels du viewport du jeu. Refuse (sans appel moteur) les cas ou ReadPixels serait dangereux.
+    // Reads the pixels of the game viewport. Refuses (without any engine call) the cases where ReadPixels would be dangerous.
     static bool CaptureViewport(const Api& a, void* vp, const VpInfo& vi, Image& img, std::string& why)
     {
         if (!a.okViewport) { why = "exports not resolved"; return false; }
@@ -229,7 +229,7 @@ namespace shot {
         FIntRectRaw rc{ 0, 0, vi.sizeX, vi.sizeY };
         unsigned code = 0;
         const bool ok = ReadPixelsSEH(a.ReadPixels, vp, &px, &fl, &rc, &code);
-        if (code) { char b[64]; sprintf_s(b, "exception 0x%08X in ReadPixels", code); why = b; return false; }   // tampon dans un etat inconnu : fuite volontaire
+        if (code) { char b[64]; sprintf_s(b, "exception 0x%08X in ReadPixels", code); why = b; return false; }   // buffer in an unknown state: deliberate leak
         if (!ok || !px.Data || px.Num != vi.sizeX * vi.sizeY) {
             why = "ReadPixels returned " + std::string(ok ? "true" : "false") + " with " + std::to_string(px.Num) + " pixel(s) for "
                 + std::to_string(vi.sizeX) + "x" + std::to_string(vi.sizeY);
@@ -241,7 +241,7 @@ namespace shot {
         return true;
     }
 
-    // Photographie de la fenetre Windows du jeu (toute la fenetre), puis recadrage eventuel sur le viewport.
+    // Grabs the game's Windows window (the whole window), then optionally crops to the viewport.
     static bool CaptureWindow(const Api& a, void* gvc, void* vp, const VpInfo& vi, bool wantCrop, Image& img, std::string& why, std::string& note)
     {
         if (!a.okWindow) { why = "exports not resolved"; return false; }
@@ -319,8 +319,8 @@ namespace shot {
         fclose(f);
         return ok;
     }
-    // PNG par le moteur (compresse). ⚠️ CompressImageArray echange R et B dans la source : on lui donne une COPIE, et cette
-    // copie est un vrai tampon FMemory tenu par le TArray (si le moteur le vide ou le realloue, on libere ce qu'il en reste).
+    // PNG by the engine (compressed). WARNING: CompressImageArray swaps R and B in the source: we give it a COPY, and that
+    // copy is a real FMemory buffer held by the TArray (if the engine empties or reallocates it, we free whatever is left).
     static bool WritePngEngine(const Api& a, const std::wstring& file, const Image& img, size_t& bytes)
     {
         if (!a.CompressImageArray || Alloc().useCrt || img.px.empty()) return false;
@@ -328,7 +328,7 @@ namespace shot {
         TArrayRaw src{ Alloc().Malloc(n * 4, 0), (int32_t)n, (int32_t)n }, dst{ nullptr, 0, 0 };
         if (!src.Data) return false;
         memcpy(src.Data, img.px.data(), n * 4);
-        if (!CompressSEH(a.CompressImageArray, img.w, img.h, &src, &dst)) return false;      // tampons dans un etat inconnu : fuite volontaire
+        if (!CompressSEH(a.CompressImageArray, img.w, img.h, &src, &dst)) return false;      // buffers in an unknown state: deliberate leak
         bool ok = dst.Data && dst.Num > 8 && memcmp(dst.Data, "\x89PNG", 4) == 0;
         if (ok) { bytes = (size_t)dst.Num; ok = WriteAll(file, dst.Data, (size_t)dst.Num); }
         FreeUE(dst.Data); FreeUE(src.Data);
@@ -366,7 +366,7 @@ static bool ShotCommand(Command* c)
     const bool wantCrop = ArgBool(c->args, "crop", true);
     const JsonValue* wv = ArgStr(c->args, "world");
 
-    // Monde(s) PIE qui ont un viewport de jeu : objets UWorld dont le chemin contient "UEDPIE_" (ou le monde demande).
+    // PIE world(s) that have a game viewport: UWorld objects whose path contains "UEDPIE_" (or the requested world).
     struct Target { void* world; void* gvc; void* vp; std::string path; };
     std::vector<Target> targets;
     auto consider = [&](void* world) {
@@ -409,7 +409,7 @@ static bool ShotCommand(Command* c)
                                          : shot::CaptureWindow(a, t.gvc, t.vp, vi, wantCrop, img, why, note);
         if (!tried.empty()) tried += " ; ";
         if (!ok) { tried += std::string(name) + ": " + why; return; }
-        const double luma = shotimg::FinishAndMeasure(img);              // mesure sur l'image pleine taille (alpha force a 255)
+        const double luma = shotimg::FinishAndMeasure(img);              // measured on the full-size image (alpha forced to 255)
         tried += std::string(name) + ": ok " + std::to_string(img.w) + "x" + std::to_string(img.h) + " luma " + shot::Num(luma)
                + (note.empty() ? "" : " (" + note + ")");
         const bool better = used.empty() || (bestLuma < 4.0 && luma >= 4.0);
@@ -434,7 +434,7 @@ static bool ShotCommand(Command* c)
     bool written = false;
     if (isPng) {
         written = shot::WritePngEngine(a, wfile, best, bytes); encoder = "engine";
-        if (!written) {                                                  // repli : PNG non compresse ecrit par la DLL
+        if (!written) {                                                  // fallback: uncompressed PNG written by the DLL
             std::vector<uint8_t> buf; shotimg::EncodePngStored(best, buf);
             bytes = buf.size(); written = shot::WriteAll(wfile, buf.data(), buf.size()); encoder = "dll (uncompressed)";
         }
@@ -444,7 +444,7 @@ static bool ShotCommand(Command* c)
     }
     if (!written) { c->reply = ErrReply(c, "cannot write " + outPath); return true; }
     const DWORD dt = GetTickCount() - t0;
-    FileLog("screenshot: %s -> %s (%dx%d from %dx%d, %s by %s, %zu o, luma %.1f, %lu ms) [%s]", used.c_str(), outPath.c_str(),
+    FileLog("screenshot: %s -> %s (%dx%d from %dx%d, %s by %s, %zu bytes, luma %.1f, %lu ms) [%s]", used.c_str(), outPath.c_str(),
             best.w, best.h, srcW, srcH, format.c_str(), encoder.c_str(), bytes, luma, dt, tried.c_str());
     c->reply = MakeReply(c->idJson, true, "\"result\":{\"file\":" + JsonStr(outPath) + ",\"format\":\"" + format + "\",\"encoder\":" + JsonStr(encoder)
         + ",\"bytes\":" + std::to_string(bytes)

@@ -1,30 +1,30 @@
-// DevKitApi_Call.h — commande call_function (2026-11-22) : appelle n'importe quelle UFunction (native ou Blueprint) sur un objet
-// vivant, avec ses parametres, et renvoie la valeur de retour + les parametres de sortie.
-//   {"cmd":"call_function","object":"<chemin>","function":"<Nom>","arg.<Param>":"<texte ImportText>",...,"dry_run":false}
-// - object : un objet charge (acteur du PIE, composant, buff...). Une UClass ou un Blueprint -> son CDO (fonctions statiques
-//   des bibliotheques : /Script/ShooterGame.VictoryCore, /Script/Engine.KismetMathLibrary...).
-// - arg.<Param> : valeur en texte au format ImportText (comme set_property) ; nom du parametre insensible a la casse.
-//   Un parametre non donne reste a zero / vide. Un nom inconnu = erreur AVANT l'appel (la reponse liste la signature).
-// - dry_run=true : ne fait PAS l'appel, renvoie seulement la signature (params, sens, type).
-// - Reponse : "return" (texte ExportText de la valeur de retour), "out" {nom: valeur} pour les parametres de sortie non const.
-// Mecanisme = celui du moteur (UObject::CallFunctionByNameWithArguments, 4.5) : tampon de PropertiesSize octets a zero,
-// UProperty::ImportText par parametre, ProcessEvent, UProperty::ExportText, puis destruction des valeurs.
+// DevKitApi_Call.h - call_function command (2026-11-22): calls any UFunction (native or Blueprint) on a live object,
+// with its parameters, and returns the return value + the output parameters.
+//   {"cmd":"call_function","object":"<path>","function":"<Name>","arg.<Param>":"<ImportText text>",...,"dry_run":false}
+// - object: a loaded object (PIE actor, component, buff...). A UClass or a Blueprint -> its CDO (static functions
+//   of libraries: /Script/ShooterGame.VictoryCore, /Script/Engine.KismetMathLibrary...).
+// - arg.<Param>: value as text in ImportText format (like set_property); parameter name is case-insensitive.
+//   A parameter not given stays zero / empty. An unknown name = error BEFORE the call (the reply lists the signature).
+// - dry_run=true: does NOT make the call, only returns the signature (params, direction, type).
+// - Reply: "return" (ExportText text of the return value), "out" {name: value} for non-const output parameters.
+// Mechanism = the engine's own (UObject::CallFunctionByNameWithArguments, 4.5): zeroed buffer of PropertiesSize bytes,
+// UProperty::ImportText per parameter, ProcessEvent, UProperty::ExportText, then destruction of the values.
 //
-// PREUVES :
-//  - exports CoreUObject (exports\CoreUObject.txt) : ?FindFunction@UObject@@QEBAPEAVUFunction@@VFName@@@Z (0x134F20),
+// EVIDENCE:
+//  - CoreUObject exports (exports\CoreUObject.txt): ?FindFunction@UObject@@QEBAPEAVUFunction@@VFName@@@Z (0x134F20),
 //    ?ProcessEvent@UObject@@UEAAXPEAVUFunction@@PEAX@Z (0x152ED0), ?GetPropertiesSize@UStruct@@QEBAHXZ (0xA14A0),
-//    ?DestroyValueInternal@UProperty@@MEBAXPEAX@Z (0x12EFE0), vtables ??_7UObject@@6B@ (0x211D48) et ??_7UProperty@@6B@ (0x2147E0).
-//  - ProcessEvent est VIRTUELLE (AActor::ProcessEvent la surcharge : garde « monde initialise ») -> on appelle par la vtable de
-//    l'objet. Le slot n'est PAS code en dur : on le retrouve au 1er appel en cherchant l'adresse de l'export dans la vtable
-//    exportee de UObject. Verifie hors ligne (pefile, 2026-11-22) : ProcessEvent = slot 72, DestroyValueInternal = slot 97.
-//    Slot introuvable -> repli sur l'export direct (UObject::ProcessEvent, sans la garde d'AActor), signale dans la reponse.
-//  - offsets UField::Next +0x38, UStruct::Children +0x48, UProperty::PropertyFlags +0x48, UFunction::FunctionFlags +0xA8 :
-//    PDB editeur (cf. DevKitApi_Unlock.h). Drapeaux ObjectBase.h 4.5 : CPF_ConstParm 0x2, CPF_Parm 0x80, CPF_OutParm 0x100,
+//    ?DestroyValueInternal@UProperty@@MEBAXPEAX@Z (0x12EFE0), vtables ??_7UObject@@6B@ (0x211D48) and ??_7UProperty@@6B@ (0x2147E0).
+//  - ProcessEvent is VIRTUAL (AActor::ProcessEvent overrides it: "world initialized" guard) -> we call through the object's
+//    vtable. The slot is NOT hard-coded: it is found on the 1st call by looking for the export's address in UObject's
+//    exported vtable. Checked offline (pefile, 2026-11-22): ProcessEvent = slot 72, DestroyValueInternal = slot 97.
+//    Slot not found -> fall back to the direct export (UObject::ProcessEvent, without AActor's guard), reported in the reply.
+//  - offsets UField::Next +0x38, UStruct::Children +0x48, UProperty::PropertyFlags +0x48, UFunction::FunctionFlags +0xA8:
+//    editor PDB (see DevKitApi_Unlock.h). Flags from ObjectBase.h 4.5: CPF_ConstParm 0x2, CPF_Parm 0x80, CPF_OutParm 0x100,
 //    CPF_ReturnParm 0x400, CPF_NoDestructor 0x1000000000.
-//  - destruction : UProperty::DestroyValue() = « si pas CPF_NoDestructor -> DestroyValueInternal (virtuelle) ». La version de
-//    base fait check(0) ; UBoolProperty ne la surcharge pas -> jamais appelee sur un BoolProperty, quel que soit le drapeau.
-// ⚠️ Une fonction appelee hors contexte peut faire planter l'editeur (une assertion du moteur n'est pas rattrapable par SEH).
-// ⚠️ Sur un acteur du monde EDITEUR (hors PIE), AActor::ProcessEvent ne fait rien (monde non initialise) : sorties a zero.
+//  - destruction: UProperty::DestroyValue() = "if not CPF_NoDestructor -> DestroyValueInternal (virtual)". The base
+//    version does check(0); UBoolProperty does not override it -> never called on a BoolProperty, whatever the flag.
+// WARNING: a function called out of context can crash the editor (an engine assertion cannot be caught by SEH).
+// WARNING: on an EDITOR world actor (outside PIE), AActor::ProcessEvent does nothing (world not initialized): outputs are zero.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -36,7 +36,7 @@ namespace callfn {
     enum : uint32_t { FUNC_Net = 0x40u, FUNC_Native = 0x400u, FUNC_Static = 0x2000u, FUNC_NetMulticast = 0x4000u,
                       FUNC_NetServer = 0x200000u, FUNC_NetClient = 0x1000000u, FUNC_BlueprintPure = 0x10000000u };
 
-    typedef void* (*FindFunction_t)(const void* obj, const FNameRaw* name);       // FName par valeur = pointeur (12 o)
+    typedef void* (*FindFunction_t)(const void* obj, const FNameRaw* name);       // FName by value = pointer (12 bytes)
     typedef void  (*ProcessEvent_t)(void* obj, void* function, void* parms);
     typedef int   (*GetPropertiesSize_t)(const void* ustruct);
     typedef void  (*DestroyValueInternal_t)(const void* prop, void* dest);
@@ -45,12 +45,12 @@ namespace callfn {
         FindFunction_t      FindFunction = nullptr;
         ProcessEvent_t      ProcessEventDirect = nullptr;
         GetPropertiesSize_t GetPropertiesSize = nullptr;
-        int  processEventSlot = -1;   // slot de ProcessEvent dans la vtable UObject (-1 = introuvable)
-        int  destroySlot = -1;        // slot de DestroyValueInternal dans la vtable UProperty (-1 = on ne detruit pas : fuite)
+        int  processEventSlot = -1;   // slot of ProcessEvent in the UObject vtable (-1 = not found)
+        int  destroySlot = -1;        // slot of DestroyValueInternal in the UProperty vtable (-1 = we do not destroy: leak)
         bool init = false, ok = false;
     };
 
-    // Cherche l'adresse d'une fonction exportee dans une vtable exportee -> index du slot, ou -1.
+    // Looks for the address of an exported function in an exported vtable -> slot index, or -1.
     static int FindVtableSlot(const char* vtableSym, const char* fnSym, int maxSlots)
     {
         void** vt = (void**)Resolve(L"UE4Editor-CoreUObject.dll", vtableSym);
@@ -90,9 +90,9 @@ namespace callfn {
         return "in";
     }
 
-    // Controles ajoutes apres le 1er test en jeu (2026-11-22) : UProperty::ImportText ACCEPTE en silence un texte quelconque pour
-    // un nombre (-> 0) et un chemin d'objet introuvable (-> None). On refuse ces deux cas AVANT l'appel (une faute de frappe ne
-    // doit pas lancer la fonction avec 0 ou un objet nul). ByteProperty est exclu (accepte un nom d'enum).
+    // Checks added after the 1st in-game test (2026-11-22): UProperty::ImportText silently ACCEPTS any text for
+    // a number (-> 0) and an object path that does not exist (-> None). Both cases are refused BEFORE the call (a typo must
+    // not run the function with 0 or a null object). ByteProperty is excluded (it accepts an enum name).
     static bool IsNumericClass(const std::string& t)
     {
         return t == "IntProperty" || t == "FloatProperty" || t == "DoubleProperty" || t == "Int8Property" || t == "Int16Property"
@@ -108,12 +108,12 @@ namespace callfn {
         std::string t = Trim(s);
         if (t.empty()) return false;
         char* end = nullptr;
-        strtod(t.c_str(), &end);                      // accepte 5, -3, 2.5, 1e3, 0x10
+        strtod(t.c_str(), &end);                      // accepts 5, -3, 2.5, 1e3, 0x10
         return end && end != t.c_str() && *end == '\0';
     }
 
-    // Appel isole dans une fonction sans objet C++ (contrainte __try) : une AV dans le code du jeu est rattrapee ICI,
-    // ce qui permet de rendre un message precis et de liberer le tampon.
+    // Call isolated in a function with no C++ object (__try constraint): an AV in the game code is caught HERE,
+    // which lets us return a precise message and free the buffer.
     static bool InvokeSEH(ProcessEvent_t pe, void* obj, void* fn, void* parms, unsigned* code)
     {
         __try { pe(obj, fn, parms); return true; }
@@ -139,7 +139,7 @@ static bool CallCommand(Command* c)
 
     void* obj = ResolveObject(ov->str, true);
     if (!obj) { c->reply = ErrReply(c, "object not found: " + ov->str); return true; }
-    std::string note; void* target = EditTarget(obj, true, note);   // UClass / Blueprint -> CDO ; sinon l'objet lui-meme
+    std::string note; void* target = EditTarget(obj, true, note);   // UClass / Blueprint -> CDO; otherwise the object itself
     if (!target) { c->reply = ErrReply(c, note); return true; }
 
     FNameRaw fname; MakeFName(Utf8ToWide(fv->str).c_str(), fname);
@@ -151,8 +151,8 @@ static bool CallCommand(Command* c)
     }
     const uint32_t fflags = unlock::At<uint32_t>(fn, unlock::kFuncFlags);
 
-    // VERSION PUBLIQUE : fonctions interdites (nom contenant un de ces mots, sans tenir compte de la casse). Elles peuvent
-    // ecrire ou effacer des fichiers, fermer l'editeur ou lancer une commande console arbitraire. Refus meme en dry_run.
+    // PUBLIC VERSION: forbidden functions (name containing one of these words, case-insensitive). They can
+    // write or delete files, close the editor or run an arbitrary console command. Refused even in dry_run.
     {
         static const char* const kBlocked[] = { "save", "delete", "rename", "upload", "cook", "quit", "exit",
                                                 "shutdown", "restart", "consolecommand", "execcommand", "package" };
@@ -167,14 +167,14 @@ static bool CallCommand(Command* c)
         }
     }
 
-    // Parametres = proprietes CPF_Parm de la UFunction, dans l'ordre de declaration (Children -> Next).
+    // Parameters = CPF_Parm properties of the UFunction, in declaration order (Children -> Next).
     std::vector<callfn::Param> params;
     for (void* p = unlock::At<void*>(fn, unlock::kStructChildren); p; p = unlock::At<void*>(p, unlock::kFieldNext)) {
         void* pc = unlock::At<void*>(p, unlock::kObjClass);
         std::string cn = pc ? NameOf(pc) : "";
         if (cn.size() < 8 || cn.compare(cn.size() - 8, 8, "Property") != 0) continue;
         const uint64_t pf = unlock::At<uint64_t>(p, unlock::kPropFlags);
-        if (!(pf & callfn::CPF_Parm)) continue;                    // variable locale d'une fonction Blueprint
+        if (!(pf & callfn::CPF_Parm)) continue;                    // local variable of a Blueprint function
         callfn::Param q{ p, NameOf(p), cn, pf, Api3().GetOffset(p), Api3().GetSize(p), false };
         params.push_back(q);
     }
@@ -207,20 +207,20 @@ static bool CallCommand(Command* c)
                                : (fflags & callfn::FUNC_NetMulticast) ? "multicast" : (fflags & callfn::FUNC_Net) ? "net" : "") + "\"";
     };
 
-    // Tampon des parametres : PropertiesSize octets a zero (std::vector -> operator new de la DLL -> FMemory, aligne 16).
+    // Parameter buffer: PropertiesSize zeroed bytes (std::vector -> the DLL's operator new -> FMemory, 16-aligned).
     std::vector<uint8_t> buf((size_t)propsSize + 16, 0);
     uint8_t* parms = buf.data();
     auto destroyAll = [&]() {
-        if (k.destroySlot < 0) return;                               // slot inconnu : on prefere une fuite a un appel au hasard
+        if (k.destroySlot < 0) return;                               // unknown slot: a leak is better than a random call
         for (const callfn::Param& q : params) {
             if (q.flags & callfn::CPF_NoDestructor) continue;
-            if (q.type == "BoolProperty") continue;                  // ne surcharge pas DestroyValueInternal (base = check(0))
+            if (q.type == "BoolProperty") continue;                  // does not override DestroyValueInternal (base = check(0))
             void** vt = *(void***)q.prop;
             callfn::DestroySEH((callfn::DestroyValueInternal_t)vt[k.destroySlot], q.prop, parms + q.offset);
         }
     };
 
-    // Arguments : cles "arg.<Param>" (insensible a la casse). Nom inconnu ou valeur illisible = erreur, sans appel.
+    // Arguments: keys "arg.<Param>" (case-insensitive). Unknown name or unreadable value = error, no call.
     std::string errText; FCaptureDevice errDev{ g_captureVtable, false, true, &errText, 0, false };
     for (const auto& kv : c->args) {
         if (kv.first.compare(0, 4, "arg.") != 0) continue;
@@ -243,10 +243,10 @@ static bool CallCommand(Command* c)
             return true;
         }
         std::wstring wval = Utf8ToWide(valueStr);
-        // OwnerObject = nullptr (corrige le 2026-11-22 apres le test PIE) : avec un proprietaire, UObjectPropertyBase::FindImportedObject
-        // REFUSE tout objet non RF_Public d'un autre package (« Illegal TEXT reference to a private object in external package ») ->
-        // impossible de passer un acteur ou un monde PIE a une fonction de bibliotheque (CDO de /Script/...). Sans proprietaire,
-        // la recherche par chemin complet marche et le controle de classe du parametre reste fait par le moteur.
+        // OwnerObject = nullptr (fixed on 2026-11-22 after the PIE test): with an owner, UObjectPropertyBase::FindImportedObject
+        // REFUSES any non-RF_Public object from another package ("Illegal TEXT reference to a private object in external package") ->
+        // impossible to pass a PIE actor or world to a library function (CDO of /Script/...). Without an owner,
+        // lookup by full path works and the engine still checks the parameter's class.
         const wchar_t* r = Api3().ImportText(hit->prop, wval.c_str(), parms + hit->offset, 0 /*PPF_None*/, nullptr, &errDev);
         if (r && (hit->type == "ObjectProperty" || hit->type == "ClassProperty") && hit->size == 8) {
             const std::string t = callfn::Trim(valueStr);
@@ -271,24 +271,24 @@ static bool CallCommand(Command* c)
         return true;
     }
 
-    // Appel : par la vtable de l'objet (respecte AActor::ProcessEvent et les autres surcharges), sinon export direct.
+    // Call: through the object's vtable (honors AActor::ProcessEvent and other overrides), otherwise the direct export.
     callfn::ProcessEvent_t pe = k.ProcessEventDirect; const char* dispatch = "direct";
     if (k.processEventSlot >= 0) { pe = (callfn::ProcessEvent_t)(*(void***)target)[k.processEventSlot]; dispatch = "virtual"; }
-    FileLog("call_function: %s . %s (%s, %zu param(s), %d o)", PathNameOf(target).c_str(), fv->str.c_str(), dispatch, params.size(), propsSize);
+    FileLog("call_function: %s . %s (%s, %zu param(s), %d bytes)", PathNameOf(target).c_str(), fv->str.c_str(), dispatch, params.size(), propsSize);
     const DWORD t0 = GetTickCount();
     unsigned code = 0;
     if (!callfn::InvokeSEH(pe, target, fn, parms, &code)) {
         char b[96]; sprintf_s(b, "exception 0x%08X inside the called function", code);
         FileLog("call_function: %s . %s -> %s", PathNameOf(target).c_str(), fv->str.c_str(), b);
-        // pas de destruction : l'etat du tampon est inconnu apres une exception (fuite volontaire de quelques octets)
+        // no destruction: the buffer state is unknown after an exception (deliberate leak of a few bytes)
         c->reply = MakeReply(c->idJson, false, "\"error\":" + JsonStr(b) + ",\"result\":{" + headJson() + ",\"called\":true,\"dispatch\":\""
             + dispatch + "\",\"params\":" + signatureJson() + "}");
         return true;
     }
     const DWORD dt = GetTickCount() - t0;
 
-    // Sorties : valeur de retour + parametres de sortie non const. Delta = le tampon lui-meme -> ExportText ecrit TOUJOURS
-    // la valeur (avec Delta nul, une valeur egale au defaut sort vide).
+    // Outputs: return value + non-const output parameters. Delta = the buffer itself -> ExportText ALWAYS writes
+    // the value (with a null Delta, a value equal to the default comes out empty).
     std::string ret, outJson = "{"; bool hasRet = false, firstOut = true;
     for (const callfn::Param& q : params) {
         const char* d = callfn::Dir(q);
