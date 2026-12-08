@@ -4,6 +4,10 @@ DevKitApi lets an AI assistant (Claude Code) drive the ARK DevKit directly: find
 property, duplicate Blueprints, create and compile new ones, add variables and functions, write Blueprint graphs, run
 Play In Editor and send console commands. You describe the mod in plain words, the AI does the clicking.
 
+Version 2 adds the debugging tools we use every day: Claude can **see the game** during Play In Editor (screenshots),
+**spy** on which Blueprint functions and nodes really run, listen to the game's **C++ functions**, and **call any game
+function live**. Plus map building commands (new map, landscape, foliage, export).
+
 Everything in this repository was built and tested on the real DevKit (Unreal Engine 4.5.1, Wildcard branch). Mods made
 with it include a rock cannon that buries a Rex under 100 boulders, a dance pistol with Blender-made dino dances, a whole
 palace placed like a single foundation, and a Superman flight key.
@@ -33,7 +37,7 @@ Install DevKitApi from https://github.com/opall11/DevKitApi for me.
 2. My ARK DevKit is installed at C:\ARKDevKit\ARKEditor (the folder that contains Engine and Projects).
    Copy plugin\DevKitApi into <DevKit>\Engine\Plugins\DevKitApi. Ask me before writing anything into the DevKit.
 3. In DevKitApi_whitelist.txt next to the DLL, add the line /Game/Mods/MyFirstMod/ (my mod folder).
-4. Run pip install mcp, then register the MCP server with: claude mcp add devkit -- python C:\DevKitApi\mcp\devkit_mcp.py
+4. Run pip install mcp pillow pefile capstone, then register the MCP server with: claude mcp add devkit -- python C:\DevKitApi\mcp\devkit_mcp.py
 5. Tell me exactly what you did, then remind me to start the DevKit and to open a new Claude Code session from C:\DevKitApi.
 ```
 
@@ -50,11 +54,13 @@ clone folder and ask it to ping the DevKit (section 3). If you prefer to see eac
   (UE 4.5.1), so it will most likely work, but it has not been verified: if the plugin does not load, check
   `devkitapi.log` next to the DLL and open an issue.
 - **Claude Code** (the CLI or the desktop app).
-- **Python 3.10+** on the PATH, with the MCP package:
+- **Python 3.10+** on the PATH, with these packages:
 
 ```bash
-pip install mcp
+pip install mcp pillow pefile capstone
 ```
+
+  (`mcp` is required; `pillow` makes screenshots fast; `pefile` and `capstone` are needed by `devkit_native_spy`.)
 
 - Only if you want to rebuild the DLL: Visual Studio 2022 or 2026 with the C++ workload (see section 7).
 
@@ -178,7 +184,45 @@ effect weapons, buffs, custom animations, composite structures, singleton actors
 | `devkit_write_graph`, `devkit_paste_t3d`, `devkit_link_pins`, `devkit_set_pin_default`, `devkit_list_nodes` | write Blueprint graphs: nodes are generated as T3D text (the editor's own clipboard format), pasted, then linked by pin name |
 | `devkit_read_blueprint`, `devkit_read_object` | read a whole Blueprint (parent, variables, components, overridden defaults, every graph as pseudo-code or as nodes/pins/links) without modifying anything |
 | `devkit_pie`, `devkit_console_command` | start / stop Play In Editor, send a console command to a PIE world |
-| `devkit_raw` | send any JSON request to the socket |
+| `devkit_screenshot` | **see the game**: captures the image of the running Play In Editor session to a PNG, which Claude then looks at |
+| `devkit_spy` | **Blueprint spy**: which Blueprint functions/events run during PIE, on which object, server or client side, and which ones **never** run |
+| `devkit_trace` | **graph tracer**: follows a Blueprint graph node by node during PIE and shows on which node an execution stops |
+| `devkit_native_spy` | **engine spy**: which C++ functions of the game run when you do something in PIE, with their arguments and their callers |
+| `devkit_call_function` | **call any game function live** (native or Blueprint) on an object or a function library, and get the return values |
+| `devkit_raw` | send any JSON request to the socket (also the way to use the map and `unlock_bp` commands below) |
+
+Commands available through `devkit_raw` only (JSON `{"cmd":"..."}`):
+
+| Command | What it does |
+|---|---|
+| `new_map`, `save_level`, `level_blueprint` | create an empty map without any dialog, save it as a real `.umap`, open/create its level Blueprint |
+| `create_landscape`, `landscape_update_materials` | create a landscape from a 16-bit heightmap and paint layers, refresh its material |
+| `add_foliage` | place thousands of foliage instances at once (official foliage types, harvesting included) |
+| `landscape_export` | export a loaded landscape's heightmap and paint layers to image files |
+| `set_actor_location`, `recapture_sky` | move an actor of the map, recapture a sky light |
+| `unlock_bp` | makes the game's hidden native functions and properties usable in Blueprints (see the warning in section 5b) |
+
+## 5b. Debugging during Play In Editor
+
+The usual loop: you press Play and do the thing that does not work; Claude watches.
+
+- "Nothing happens when I use my item" → `devkit_spy` on `/Game/Mods/<ModName>/`: `never_called` lists the events that
+  never fired (for example a `BPActivated` whose `bUseBP...` switch is off).
+- "The event fires but the effect does not show" → `devkit_trace`: the node where the execution stops is the culprit.
+- "How does the game do X?" → `devkit_native_spy` on a few candidate functions (`action=find` first), do the action,
+  read the timeline. Build its function table once with `python tools\editor_syms.py build` (reads the DevKit's own
+  PDB, takes a few minutes).
+- "Does this function do what I think?" → `devkit_call_function` with `dry_run=true` (signature), then the real call.
+- "Did it work?" → `devkit_screenshot`, and Claude reads the image.
+
+**Always stop the spies and the tracer** (`action=stop`) when done. They only redirect pointers in memory and restore
+them, nothing is written to disk.
+
+**`unlock_bp` is OFF by default.** It flags about 1,200 hidden game functions as Blueprint-callable in the editor's
+memory. Useful to read and test in PIE, but **the mod cooker recompiles Blueprints without it**: a node that calls an
+unlocked function makes the cook fail ("should not be called from a Blueprint"). Run it by hand with
+`devkit_raw '{"cmd":"unlock_bp","dry_run":true}'`, or create an empty file `DevKitApi_unlock_on.txt` next to the DLL to
+run it at every startup. Never ship a mod that uses an unlocked function.
 
 The socket protocol is one JSON object per line in, one per line out (`{"cmd":"ping"}` → `{"ok":true,"result":"pong"}`).
 `tools/dk_socket.py` is a 30-line client you can use from your own scripts, and `tools/ping.py` a command-line tester.
@@ -195,7 +239,13 @@ The socket protocol is one JSON object per line in, one per line out (`{"cmd":"p
   object), so every property the editor shows in Details is reachable by name.
 - **Graphs** are read by exporting the Blueprint as T3D text and written by pasting T3D nodes back
   (`ImportNodesFromText`) and connecting pins through the K2 schema, exactly as a copy/paste in the editor would.
+- **Spies.** `devkit_spy` swaps the native function pointer of the spied Blueprint functions; `devkit_trace` swaps 4
+  entries of the Blueprint opcode table; `devkit_native_spy` uses Microsoft Detours on the game module only (never the
+  engine), pausing the other editor threads for a few tens of milliseconds while it hooks. All of them are restored on
+  `stop` and when the DevKit closes.
 - **Safety.** Every write command checks the package path against the whitelist. Vanilla content is never writable.
+  `devkit_call_function` refuses any function whose name contains save, delete, rename, upload, cook, quit, exit,
+  shutdown, restart, consolecommand, execcommand or package.
   The socket listens on `127.0.0.1` only (no network exposure) and has no authentication: any program running on
   your own machine while the DevKit is open could send it commands, within the whitelist. Do not change the bind
   address to expose it on a network.
@@ -209,12 +259,17 @@ The DLL in `plugin/` is prebuilt. To rebuild it from `src/`:
 3. Run `src\build.bat`. Output: `build\UE4Editor-DevKitApi.dll` and `.pdb`.
 4. Check it: `pip install pefile` then `python tools\check_dll.py build\UE4Editor-DevKitApi.dll`.
 
-Two things the build **must** keep, learned the hard way:
+The build uses `ml64` (assembler, part of the C++ workload) and the static Detours library in
+`third_party\Detours.4.0.1` for the engine spy.
+
+Three things the build **must** keep, learned the hard way:
 
 - **Static C runtime (`/MT`).** The DevKit ships an old `MSVCP140.dll` (VS2017) in `Projects\ShooterGame\Binaries\Win64`
   and the loader picks it first. A `/MD` build with a recent compiler crashes right after the module starts.
 - **Resource `RCDATA 191 = "0"`** (see `src\DevKitApi.rc`). The editor's "stale module" check reads this resource, not
   the VERSIONINFO block. Without it the plugin is silently refused.
+- **`/INCREMENTAL:NO`.** The engine spy computes the address of its entry relays; an incremental link inserts jump
+  thunks and breaks it.
 
 ## 8. Things that bit us (read before your first real mod)
 
@@ -233,19 +288,34 @@ Two things the build **must** keep, learned the hard way:
   for a minute and time out, but the copy succeeds: wait, then `devkit_find_object`.
 - **ARK's PIE runs two worlds** when "Run Dedicated Server" is checked (a server world and a client world). Console
   commands and `ke *` events hit both. Uncheck it to test a single-player (solo) setup.
+- **The full list of things that crash or freeze the DevKit** is in `CLAUDE.md` (section "Never do this"). Read it.
+
+## 8b. Updating from version 1
+
+1. Back up your current install: the clone folder, `<DevKit>\Engine\Plugins\DevKitApi\` (with your whitelist) and the
+   file where the MCP server is registered (`~/.claude.json` or `.mcp.json`).
+2. **Close the DevKit** (the running DLL is locked: copying over it fails, or you end up testing the old one).
+3. `git pull` in your clone (or download the new version).
+4. Copy the new `plugin\DevKitApi\Binaries\Win64\UE4Editor-DevKitApi.dll` and `DevKitApi.uplugin` over the old ones.
+   **Keep your own `DevKitApi_whitelist.txt`.**
+5. `pip install mcp pillow pefile capstone`, start the DevKit, open a **new** Claude Code session and ping.
 
 ## 9. Repository layout
 
 ```
 CLAUDE.md              rules Claude Code reads automatically when started from this folder (mod folders, whitelist, workflow, traps)
 plugin/DevKitApi/      ready-to-copy plugin folder (uplugin, DLL, whitelist)
-src/                   DLL source (DevKitApi.cpp, DevKitApi_Phase4.h, DevKitApi.rc) and build.bat
+src/                   DLL source (DevKitApi.cpp + one header per feature, DevKitApi.rc, the engine spy relays .asm) and build.bat
+third_party/           Microsoft Detours 4.0.1 (header + static lib, MIT license) for the engine spy
 mcp/devkit_mcp.py      MCP server for Claude Code
 tools/t3d_graph.py     T3D parser → pseudo-code (used by the read tools)
 tools/t3d_write.py     graph spec → T3D generator (used by devkit_write_graph)
 tools/dk_socket.py     minimal socket client for your own scripts
 tools/ping.py          command-line tester
 tools/check_dll.py     verifies a rebuilt DLL
+tools/editor_syms.py   builds the game function table from the DevKit's PDB (needed once by devkit_native_spy)
+tools/native_spy.py    pattern -> addresses, safety checks and argument decoding for devkit_native_spy
+tools/test_*.py        self-tests of call_function, screenshot, spy and native_spy (read their header before running)
 ```
 
 ## License
@@ -253,4 +323,5 @@ tools/check_dll.py     verifies a rebuilt DLL
 **PolyForm Noncommercial 1.0.0**: free to use, modify and share for any noncommercial purpose (personal, hobby,
 community, education, research). **Commercial use is not permitted** (selling the tool, bundling it in a paid
 product or service). See `LICENSE`. Made by OPALL with Claude Code. ARK: Survival Evolved and the ARK Dev Kit are
-property of Studio Wildcard; this project is not affiliated with them.
+property of Studio Wildcard; this project is not affiliated with them. `third_party/Detours.4.0.1` is Microsoft
+Detours, MIT license (see `third_party/Detours.4.0.1/LICENSE.md`).

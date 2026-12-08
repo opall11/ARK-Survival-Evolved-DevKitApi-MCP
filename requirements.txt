@@ -1,3 +1,6 @@
 mcp>=1.0
-# optional, only for tools/check_dll.py :
-# pefile
+# devkit_screenshot: PNG conversion (without it the DLL writes the PNG itself, slower)
+pillow
+# devkit_native_spy (function table from the DevKit PDB, safety checks on function starts) and tools/check_dll.py
+pefile
+capstone

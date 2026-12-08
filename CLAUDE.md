@@ -102,6 +102,60 @@ Learned on real mods built with this tool. Start from a vanilla asset that alrea
   path, or `obj list class=<Class> package=<package>` for templates. ARK's native Blueprint library `VictoryCore`
   (`/Script/ShooterGame.VictoryCore`) has hundreds of helpers (ground location, octree overlaps, spawn deferred, cooldowns).
 
+## Debugging tools during Play In Editor (version 2)
+
+The user starts PIE and does the action; you watch. Never move, teleport or spawn things on the user's character unless
+asked. Never poll in a fast loop while the user plays (it drops the game below 1 FPS): read once, after the action.
+
+- `devkit_screenshot`: captures the PIE image to a PNG; then **look at it** with the Read tool. `black:true` means
+  conclude nothing, try `method="window"`. Use `method="window"` to judge HUD/widgets.
+- `devkit_spy` (`start` on `/Game/Mods/<ModName>/` -> user acts -> `read` -> `stop`): `never_called` answers "my event
+  does not fire". It does not see a Blueprint function called by another one inside a graph: use the tracer for that.
+- `devkit_trace` (`start` -> user acts -> `read` -> `stop`): node-by-node path of each execution and the node where it
+  stops. Only for Blueprints compiled in this DevKit (not cooked mods). Compile outside PIE first if node names are missing.
+- `devkit_native_spy`: game C++ functions. `action=find` first (no DevKit needed) to choose a FEW precise functions,
+  then `start`, `read` with `reset=true` right before the user's action, then `stop`. Needs the function table once:
+  `python tools/editor_syms.py build`. Check `removed == hooked` and `bytes_differ == 0` after `stop`.
+- `devkit_call_function`: always `dry_run=true` first to read the signature. Prefer static library functions
+  (`/Script/ShooterGame.VictoryCore`, `/Script/Engine.KismetMathLibrary`) and objects of the PIE worlds. On an editor-world
+  actor the call does nothing. Functions whose name contains save/delete/rename/upload/cook/quit/exit/shutdown/restart/
+  consolecommand/execcommand/package are refused by the DLL.
+- **Always `stop` the spies and the tracer** before compiling anything and before the end of the session.
+- After several PIE sessions, `obj list` can return ghost actors from older PIE worlds: pick the instance of the CURRENT
+  `UEDPIE_1` / `UEDPIE_2` world and check its location makes sense.
+- `unlock_bp` is OFF by default. If the user enables it (file `DevKitApi_unlock_on.txt` next to the DLL, or a manual
+  `devkit_raw` call), remember: **a mod using an unlocked function fails to cook**. Use unlocked functions only to read
+  and test in PIE, never in a mod that will be shipped.
+
+## NEVER do this (each one crashed or froze the DevKit for real)
+
+- **Compile a Blueprint while PIE is running** -> assertion, editor crash. Stop PIE first (`devkit_pie stop`, after asking).
+- **Compile an AnimBlueprint with `devkit_compile_blueprint`** -> the DevKit freezes. The user compiles it by hand.
+- **`obj list class=EdGraphPin` / `EdGraphNode` / `K2Node_*` without a narrow filter** -> over a million objects written
+  to the log, editor frozen 15 to 60 minutes, cannot be cancelled. `package=` does not filter sub-objects of a level.
+  Never run any `obj list` that may return a huge number of objects.
+- **Execute console command names in bulk** (for example every `r.*` name from `DumpConsoleCommands` "to read the
+  value"): typing a COMMAND name runs it; one of them (`r.ListSceneColorMaterials`) killed the editor.
+- **Set `r.GroundClutterRadius` above 20000** -> render thread assertion at the next PIE/map load.
+- **Load a cooked asset** (a mod downloaded from the Workshop copied into Content) in the DevKit -> assertion
+  "Invalid generated class", the editor dies and the file stays locked. Cooked assets are not editable.
+- **Load `TheIsland.umap` (or any huge vanilla map) to analyze it** -> minutes of loading and gigabytes of memory.
+  Read what you need from loaded Blueprints instead, and ask the user before opening any map.
+- **`new_map` while a vanilla sub-level is open on its own** (for example `LandscapeSublevel`) -> fatal error. Ask the
+  user to restart the DevKit on its default map first.
+- **`set_property` on a live UI object during PIE** (for example the character creation screen `SpawnUI_C_0`) ->
+  access violation at the next frame. Only write to assets and class defaults, never to live widgets.
+- **Write anything while the user is in PIE**, or stop their PIE without asking.
+- **Call an engine/editor function you do not understand with `devkit_call_function`** -> an engine assertion cannot be
+  caught and kills the editor. Stick to game functions in PIE and math/library helpers.
+- **Leave a spy or the tracer running** while compiling or closing: always `stop`.
+- **Replace the DLL while the DevKit is open**: the file is locked, the copy fails silently or you test the old DLL.
+  Close the DevKit, copy, restart, compare the file dates.
+
+Not a crash but a freeze the user causes: clicking inside the black console window of the DevKit puts it in
+"Select" mode and pauses the whole editor. Tell the user to press Escape in that window.
+Known vanilla crash unrelated to mods: walking up to a mission terminal in PIE can crash the DevKit.
+
 ## Rules that avoid wasted hours
 
 - **Never compile a Blueprint while PIE is running**: stop PIE first (`devkit_pie stop`), otherwise the editor crashes.
@@ -120,4 +174,7 @@ Learned on real mods built with this tool. Start from a vanilla asset that alrea
   server) runs client and server on the same object: a server RPC must keep its own state variables.
 - Loading a dino Blueprint takes 1 to 2 minutes; AnimBlueprints must be compiled by the user in the editor, never with
   `devkit_compile_blueprint` (it freezes the DevKit).
+- Map commands (`devkit_raw`): `landscape_export` of a big map answers "timeout" but keeps working (follow
+  `devkitapi.log` next to the DLL); closing the DevKit with a landscape map loaded can crash at exit (nothing is lost).
+  Ask the user before creating or saving any map.
 - Keep answers short and report what was actually verified (compiled, saved, tested in PIE) versus assumed.

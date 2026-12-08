@@ -14,11 +14,16 @@ rc /nologo /fo DevKitApi.res "%SRC%DevKitApi.rc" || ( popd & exit /b 1 )
 rem /MT (CRT statique) et non /MD : le DevKit embarque un vieux MSVCP140.dll 14.16 (VS2017) dans
 rem Projects\ShooterGame\Binaries\Win64, pris en priorite par le chargeur -> crash 0xC0000005 dans MSVCP140
 rem avec un binaire 14.44 (constate le 2026-09-03). En /MT la DLL n'importe plus aucun runtime VC.
-cl /nologo /W4 /O2 /MT /EHsc /std:c++17 /Zi /DUNICODE /D_UNICODE /DWIN32 /D_WINDOWS /D_WIN32_WINNT=0x0601 ^
+rem Espion du moteur (2026-11-22) : relais d'entree en assembleur (ml64) + Detours 4.0.1 (third_party, lib statique sans runtime VC).
+rem /INCREMENTAL:NO est OBLIGATOIRE : l'adresse des relais est calculee (nspy_stubs + 10*n), pas de table de sauts de l'editeur de liens.
+set DET=%~dp0..\third_party\Detours.4.0.1
+ml64 /nologo /c /Fo"%OUT%\DevKitApi_NativeStubs.obj" "%SRC%DevKitApi_NativeStubs.asm" || ( popd & exit /b 1 )
+cl /nologo /W4 /O2 /MT /EHsc /std:c++17 /Zi /DUNICODE /D_UNICODE /DWIN32 /D_WINDOWS /D_WIN32_WINNT=0x0601 /I"%DET%" ^
    /Fo"%OUT%\\" /Fd"%OUT%\DevKitApi_obj.pdb" /c "%SRC%DevKitApi.cpp" || ( popd & exit /b 1 )
-link /nologo /DLL /MACHINE:X64 /DEBUG:FULL /INCREMENTAL:NO /OPT:REF /OPT:ICF ^
+rem /PDBALTPATH:%%_PDB%% : la DLL ne garde que le NOM du .pdb, pas le chemin complet du dossier de build (vie privee).
+link /nologo /DLL /MACHINE:X64 /DEBUG:FULL /INCREMENTAL:NO /OPT:REF /OPT:ICF /PDBALTPATH:%%_PDB%% ^
    /OUT:"%OUT%\UE4Editor-DevKitApi.dll" /PDB:"%OUT%\UE4Editor-DevKitApi.pdb" /IMPLIB:"%OUT%\UE4Editor-DevKitApi.lib" ^
-   "%OUT%\DevKitApi.obj" "%OUT%\DevKitApi.res" ws2_32.lib user32.lib kernel32.lib || ( popd & exit /b 1 )
+   "%OUT%\DevKitApi.obj" "%OUT%\DevKitApi_NativeStubs.obj" "%OUT%\DevKitApi.res" "%DET%\detours.lib" ws2_32.lib user32.lib kernel32.lib || ( popd & exit /b 1 )
 popd
 echo.
 echo BUILD OK : %OUT%\UE4Editor-DevKitApi.dll

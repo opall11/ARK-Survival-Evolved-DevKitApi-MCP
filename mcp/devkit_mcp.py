@@ -5,7 +5,8 @@ Registered in Claude Code (claude mcp add devkit -- python <repo>\mcp\devkit_mcp
   {"type":"stdio","command":"python","args":["<repo>\\mcp\\devkit_mcp.py"]}
 
 Environment (optional) :
-  ARK_DEVKIT_ROOT    DevKit install folder (the one that contains Engine\ and Projects\). Used to read ShooterGame.log.
+  ARK_DEVKIT_ROOT    DevKit install folder (the one that contains Engine\ and Projects\). Used to read ShooterGame.log and
+                     the game PDB (devkit_native_spy). If unset, deduced from the running UE4Editor.exe.
   DEVKITAPI_OUT_ROOT folder under which out_file paths are allowed (default: this repository)
   DEVKITAPI_CACHE    cache folder for T3D exports (default: <repo>\cache\t3d)
 
@@ -42,7 +43,9 @@ mcp = FastMCP("devkit", instructions=(
     "DevKitApi_whitelist.txt next to the plugin DLL (a refused write says 'whitelist': ask the user to add the mod root "
     "and restart the DevKit). Workflow: load_asset -> duplicate_asset into /Game/Mods/<ModName>/ -> get/set_property -> "
     "compile_blueprint -> save_package; test in PIE with 'cheat summon <Asset>_C'. Never compile while PIE is running. "
-    "See CLAUDE.md in the repository for the full rules."
+    "Debug tools during PIE: devkit_screenshot (see the game), devkit_spy (which Blueprint functions run), devkit_trace "
+    "(node by node), devkit_native_spy (game C++ functions), devkit_call_function (call a game function; dry_run first). "
+    "Spies and tracer must always be stopped. See CLAUDE.md in the repository for the full rules and the crash list."
 ))
 
 
@@ -415,7 +418,37 @@ def _objdump(object_path: str) -> dict:
     return props
 
 
-LOG_FILE = Path(os.environ.get("ARK_DEVKIT_ROOT") or r"G:\DEVKIT\ARKEditor") / "Projects" / "ShooterGame" / "Saved" / "Logs" / "ShooterGame.log"
+def _devkit_root() -> Path:
+    """DevKit install folder: ARK_DEVKIT_ROOT if set, otherwise deduced from the running UE4Editor.exe
+    (<DevKit>\\Engine\\Binaries\\Win64\\UE4Editor.exe -> <DevKit>)."""
+    env = os.environ.get("ARK_DEVKIT_ROOT")
+    if env:
+        return Path(env)
+    try:
+        import subprocess
+        out = subprocess.run(["powershell", "-NoProfile", "-Command",
+                              "(Get-Process UE4Editor -ErrorAction SilentlyContinue | Select-Object -First 1).Path"],
+                             capture_output=True, text=True, timeout=15).stdout.strip()
+        if out:
+            return Path(out).parents[3]
+    except Exception:
+        pass
+    return Path(".")
+
+
+class _LogFile:
+    """Path of ShooterGame.log, resolved lazily (the DevKit may start after this server)."""
+    def _p(self) -> Path:
+        return _devkit_root() / "Projects" / "ShooterGame" / "Saved" / "Logs" / "ShooterGame.log"
+
+    def exists(self) -> bool:
+        return self._p().exists()
+
+    def __fspath__(self) -> str:
+        return str(self._p())
+
+
+LOG_FILE = _LogFile()
 RE_LOGPREFIX = re.compile(r"^\[[^\]]*\]\[\s*\d+\]LogDevKitApi:\s?")
 
 
@@ -730,6 +763,226 @@ def devkit_read_blueprint(path: str, graph: str = "", format: str = "pseudo", in
         return _finish(result, out_file, max_inline, _safe_name(asset))
     except ReadError as e:
         return json.dumps({"ok": False, "error": str(e)})
+
+
+def _ue_text(v) -> str:
+    """Python/JSON value -> Unreal ImportText text (None, True/False, numbers, '(X=1,Y=2)' for a dict, '(a,b)' for a list)."""
+    if v is None:
+        return "None"
+    if isinstance(v, bool):
+        return "True" if v else "False"
+    if isinstance(v, float):
+        return repr(v)
+    if isinstance(v, dict):
+        return "(" + ",".join(f"{k}={_ue_text(x)}" for k, x in v.items()) + ")"
+    if isinstance(v, (list, tuple)):
+        return "(" + ",".join(_ue_text(x) for x in v) + ")"
+    return str(v)
+
+
+@mcp.tool()
+def devkit_call_function(object_path: str, function: str, args_json: str = "{}", dry_run: bool = False, timeout_s: float = 60.0) -> str:
+    """CALLS a game function (native or Blueprint UFunction) on a live object through UObject::ProcessEvent and returns
+    'return' (return value) + 'out' {param: value} (output parameters), as Unreal text.
+    object_path = a loaded object: actor/component/buff of a PIE world ('/Game/Maps/UEDPIE_1_X.X:PersistentLevel.Dodo_Character_BP_C_0'),
+      or a CLASS / Blueprint -> called on its default object (static functions: '/Script/ShooterGame.VictoryCore',
+      '/Script/Engine.KismetMathLibrary', '/Script/Engine.KismetSystemLibrary'...).
+    args_json = JSON object {ParamName: value} (case-insensitive names; a missing param stays zero/empty). Values use the
+      devkit_set_property text format: 5, 3.5, true, "My text", "(X=1,Y=2,Z=3)" (or {"X":1,"Y":2,"Z":3}), an object/class path
+      for an object param (e.g. WorldContextObject = an actor of the PIE world), null = None.
+    dry_run=true: does NOT call, returns the signature (params: name, type, dir in/out/return). ALWAYS do it before a first call.
+    An unknown parameter name or an unreadable value = error WITHOUT calling (the reply lists the signature).
+    SAFETY: functions whose name contains save, delete, rename, upload, cook, quit, exit, shutdown, restart, consolecommand,
+    execcommand or package are refused by the DLL. A function called out of context can still CRASH the editor (engine assertion,
+    not catchable): prefer PIE, never call editor/engine internals you do not understand, save your work first.
+    On an actor of the EDITOR world (outside PIE) the call does nothing (world not initialized).
+    RPC: calling a 'net server' function on the object of the CLIENT world (UEDPIE_2) sends it to the server, like in game."""
+    try:
+        args = json.loads(args_json) if args_json.strip() else {}
+    except json.JSONDecodeError as e:
+        return json.dumps({"ok": False, "error": f"invalid args_json: {e}"})
+    if not isinstance(args, dict):
+        return json.dumps({"ok": False, "error": "args_json must be a JSON object {param: value}"})
+    req = {"cmd": "call_function", "object": object_path, "function": function, "dry_run": dry_run,
+           "timeout_ms": int(timeout_s * 1000)}
+    for k, v in args.items():
+        req["arg." + str(k)] = _ue_text(v)
+    return _send(req, timeout=timeout_s + 10.0)
+
+
+SHOTS_DIR = REPO_ROOT / "cache" / "shots"
+
+
+@mcp.tool()
+def devkit_screenshot(out_file: str = "", method: str = "auto", max_width: int = 1280, world_path: str = "", crop: bool = True) -> str:
+    r"""CAPTURES the game image during a Play In Editor session and writes it to an image file. Then LOOK at the image with
+    the Read tool on the 'file' path of the reply. A PIE session must be running (started by the user); no PIE = clear error.
+    out_file = .png or .bmp path under DEVKITAPI_OUT_ROOT (default: <repo>\cache\shots\shot_<date>_<time>.png).
+    method: 'auto' (default: game viewport pixels, then a photo of the window if that fails or is black),
+      'viewport' (FRenderTarget::ReadPixels: 3D image + Canvas HUD, without Slate/UMG widgets; works with a hidden window),
+      'window' (PrintWindow of the window that holds the game = what the user sees, widgets included; cropped to the game
+      viewport, crop=false = the whole editor window; the editor window must not be minimized).
+    max_width: shrinks the image if wider (0 = real size). world_path: forces a PIE world (default: the first UEDPIE_ world
+      that has a viewport, i.e. the CLIENT world).
+    Reply: file, width/height, method used, mean_luma (0-255), black (true = black image: conclude NOTHING about the game,
+    try the other method), tried (what each method gave).
+    Read only: sends nothing into the PIE (no console command, no camera move).
+    Speed: the engine PNG encoder freezes the game ~2.5 s for 1016x890, so this tool asks the DLL for a BMP (15 ms) and converts
+    it to PNG here with Pillow (pip install pillow). Without Pillow the DLL writes the PNG itself (slower)."""
+    if out_file:
+        target = Path(out_file)
+        try:
+            target.resolve().relative_to(OUT_ROOT.resolve())
+        except ValueError:
+            return json.dumps({"ok": False, "error": "out_file must be under %s" % OUT_ROOT})
+        if target.suffix.lower() not in (".png", ".bmp"):
+            return json.dumps({"ok": False, "error": "out_file must end with .png or .bmp"})
+    else:
+        target = SHOTS_DIR / ("shot_%s_%03d.png" % (time.strftime("%Y%m%d_%H%M%S"), int(time.time() * 1000) % 1000))
+    req = {"cmd": "screenshot", "out": str(target), "method": method, "max_width": int(max_width), "crop": bool(crop)}
+    if world_path:
+        req["world"] = world_path
+    if target.suffix.lower() != ".png":
+        return _send(req, timeout=60.0)
+    try:
+        from PIL import Image
+    except ImportError:
+        return _send(req, timeout=60.0)                       # no Pillow: PNG written by the DLL
+    tmp = target.with_name(target.stem + "_tmp.bmp")
+    req["out"] = str(tmp)
+    raw = _send(req, timeout=60.0)
+    try:
+        reply = json.loads(raw)
+        res = reply.get("result") or {}
+        if not reply.get("ok") or not Path(res.get("file", "")).is_file():
+            return raw
+        with Image.open(res["file"]) as im:
+            im.convert("RGB").save(target, "PNG", compress_level=6)
+        Path(res["file"]).unlink()
+        res.update({"file": str(target), "format": "png", "encoder": "pil", "bytes": target.stat().st_size})
+        return json.dumps(reply, ensure_ascii=False)
+    except Exception as e:                                    # conversion failed: raw reply (BMP kept)
+        return json.dumps({"ok": False, "error": "BMP -> PNG conversion failed: %s" % e, "dll_reply": raw})
+
+
+@mcp.tool()
+def devkit_spy(action: str = "read", target: str = "", exclude: str = "", quiet: str = "ReceiveTick;BlueprintUpdateAnimation",
+               top: int = 40, recent: int = 60, contains: str = "", reset: bool = False) -> str:
+    r"""Blueprint SPY: records which Blueprint functions/events RUN, on which object, how many times, on the 'server'
+    (UEDPIE_1) or 'client' (UEDPIE_2) side. Changes no asset and no game code: one pointer per function (UFunction::Func) is
+    redirected to a relay of the DLL, then restored.
+    action='start': target = path prefix(es) under /Game/ separated by ; (e.g. '/Game/Mods/MyMod/' or
+      '/Game/PrimalEarth/CoreBlueprints/Buffs/Buff_X'). The Blueprints must be LOADED (PIE running or asset open).
+      exclude = function names not to spy; quiet = counted but kept out of the timeline (default: Tick + anim).
+      A new start replaces the previous one.
+    action='read': functions (calls per function), never_called (spied but never called: e.g. a BPDeactivated that never
+      fires), objects (function + object + world + count + first/last call in s), timeline (last calls in order).
+      top/recent = list sizes; contains = filter on the function name; reset=true sets the counters back to zero.
+    action='stop': restores every pointer (restored must equal hooked). The data stays readable with 'read'. ALWAYS stop.
+    LIMIT: sees what the GAME starts in a Blueprint (events, bUseBP* hooks, RPCs, timers, delegates, keys, ke *,
+    call_function), NOT a Blueprint function called by another one inside the graph (use devkit_trace for that).
+    Never compile a spied Blueprint while spying (compiling during PIE crashes the editor anyway)."""
+    action = action.strip().lower()
+    if action == "start":
+        req = {"cmd": "spy_start", "target": target, "exclude": exclude, "quiet": quiet}
+    elif action == "read":
+        req = {"cmd": "spy_read", "top": int(top), "recent": int(recent), "contains": contains, "reset": bool(reset)}
+    elif action == "stop":
+        req = {"cmd": "spy_stop"}
+    else:
+        return json.dumps({"ok": False, "error": "action must be start, read or stop"})
+    return _send(req, timeout=60.0)
+
+
+@mcp.tool()
+def devkit_trace(action: str = "read", target: str = "", exclude: str = "", quiet: str = "ReceiveTick;BlueprintUpdateAnimation",
+                 entries: bool = True, wires: bool = True, max_functions: int = 4096,
+                 executions: int = 30, top: int = 40, recent: int = 60, contains: str = "", world: str = "",
+                 stubs: bool = False, path_max: int = 60, reset: bool = False) -> str:
+    r"""Blueprint graph TRACER: follows a graph NODE BY NODE during a PIE session. The spy (devkit_spy) says WHICH functions
+    run; the tracer says, INSIDE the graph, which nodes execute, in which order, on which object, on the 'server' (UEDPIE_1)
+    or 'client' (UEDPIE_2) side, how many times, and on which node each execution STOPS (the branch that does not go on).
+    Changes no asset and no game code: 4 pointers of the Blueprint opcode table (GNatives) are redirected to relays of the
+    DLL, then restored (stop, or when the DevKit closes).
+    action='start': target = path prefix(es) under /Game/ separated by ; (e.g. '/Game/Mods/MyMod/'). The Blueprints must
+      be LOADED (PIE running or asset open): start again after loading or recompiling a Blueprint.
+      exclude = function names not to follow; quiet = counted but not told, with everything they call (default: Tick + anim).
+      entries=false / wires=false = fewer relays (coarser split / no pins).
+      The reply gives: functions, with_trace_ops, classes_with_debug_data (0 = no node names, only '@0x..' offsets: compile
+      the Blueprint OUTSIDE PIE then start again), hooks (the opcodes listened to).
+    action='read': executions = the last executions (object, world, function, from = caller, path =
+      'NodeA[pin] > NodeB > ...', last_node / last_graph / last_pin = WHERE it stopped, open = still running),
+      nodes = counter per node (hits) + last_of (executions that stopped there), calls = entries per function,
+      timeline = last raw events. contains = filter (function, object, node); world = 'server' or 'client';
+      stubs=true also shows executions without a node; reset=true resets.
+      Watch: faults (must stay 0, otherwise the tracer switched itself off), dropped (tables full; bad_offset must stay 0),
+      unresolved (nodes left as '@0x..').
+    action='stop': restores the pointers (restored = number of hooks, foreign = 0). Data stays readable. ALWAYS stop.
+    LIMITS: only Blueprints compiled by THIS DevKit (a cooked mod has no trace opcodes); an event stub (ReceiveBeginPlay...)
+    has no node, its nodes are in ExecuteUbergraph_*; pure nodes (no white wire) and the anim graph of an AnimBlueprint are
+    not seen; 8192 functions at most per session."""
+    action = action.strip().lower()
+    if action == "start":
+        req = {"cmd": "trace_start", "target": target, "exclude": exclude, "quiet": quiet,
+               "entries": bool(entries), "wires": bool(wires), "max_functions": int(max_functions)}
+    elif action == "read":
+        req = {"cmd": "trace_read", "executions": int(executions), "top": int(top), "recent": int(recent),
+               "contains": contains, "world": world, "stubs": bool(stubs), "path_max": int(path_max), "reset": bool(reset)}
+    elif action == "stop":
+        req = {"cmd": "trace_stop"}
+    else:
+        return json.dumps({"ok": False, "error": "action must be start, read or stop"})
+    return _send(req, timeout=60.0)
+
+
+@mcp.tool()
+def devkit_native_spy(action: str = "read", target: str = "", exclude: str = "", stack: bool = True, detail: int = 200,
+                      top: int = 40, recent: int = 60, contains: str = "", reset: bool = False) -> str:
+    r"""ENGINE SPY: records which C++ functions OF THE GAME run (module UE4Editor-ShooterGame.dll), how many times, on which
+    object (`this`), with which argument values, on which thread, and WHO called them. It only LISTENS: the behaviour of the
+    functions is never changed. Use it when a game mechanic resists (which function picks the target, who deals this damage,
+    why this move is refused): the user does the action in PIE, then you read what ran. Complements devkit_spy (Blueprints).
+    FIRST TIME: build the function table once with `python tools/editor_syms.py build` (reads the DevKit's own
+    UE4Editor-ShooterGame.pdb, writes cache/syms_editor.tsv, takes a few minutes). DevKit path: ARK_DEVKIT_ROOT or the
+    running editor.
+    action='find'  (no DevKit needed): target = patterns separated by ; on Class::Function, wildcards * and ? (e.g.
+      'APrimalDinoCharacter::*Target*', 'AShooterWeapon::StartFire'). No wildcard = exact name or end of name. Returns signatures.
+    action='start': hooks the functions of target (1024 at most; exclude = patterns to remove). Functions shorter than 5 bytes
+      or unsafe to detour are skipped and listed (dropped_before). stack=true also records the call stack. detail = number of
+      detailed events per function (after that it is only counted). The other DevKit threads pause a few tens of ms while hooking.
+    action='read'  : functions (calls, first/last call in s, `this` objects with their server/client world), never_called,
+      timeline (last calls: 'time  thread  Class::Function(decoded arguments)  <- caller <- ...').
+      contains = name filter; reset=true resets the counters (do it right before the user's action).
+      Arguments are decoded from the PDB signature (heuristic).
+    action='stop'  : removes everything (removed must equal hooked, bytes_differ must be 0). Data stays readable.
+    ALWAYS finish with stop. Never hook more than needed (start with a few precise functions). LIMITS: ARK code only (not the
+    Unreal engine), in the DevKit only (not the real game); an inlined function is never seen."""
+    import native_spy                    # tools/native_spy.py (function table: tools/editor_syms.py)
+
+    def send(payload, timeout=120.0):
+        raw = _send(payload, timeout=timeout)
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            return {"ok": False, "error": "unreadable DLL reply: %r" % raw[:200]}
+
+    action = action.strip().lower()
+    try:
+        if action == "find":
+            res = native_spy.find(target, exclude)
+        elif action == "start":
+            if not target.strip():
+                return json.dumps({"ok": False, "error": "missing target (Class::Function patterns separated by ;)"})
+            res = native_spy.start(send, target, exclude, stack=bool(stack), detail=int(detail))
+        elif action == "read":
+            res = native_spy.read(send, top=int(top), recent=int(recent), contains=contains, reset=bool(reset))
+        elif action == "stop":
+            res = native_spy.stop(send)
+        else:
+            return json.dumps({"ok": False, "error": "action must be find, start, read or stop"})
+    except RuntimeError as e:
+        return json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False)
+    return json.dumps(res, ensure_ascii=False)
 
 
 @mcp.tool()

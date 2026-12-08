@@ -28,4 +28,4 @@ def pie_running():
 def assert_no_pie():
     """A appeler en tete de tout script qui ECRIT (compile, set_property, save...). Leve si un PIE tourne."""
     if pie_running():
-        raise SystemExit("PIE EN COURS : aucune ecriture tant qu'Opall n'a pas ferme le Play In Editor.")
+        raise SystemExit("PIE EN COURS : aucune ecriture tant que l'utilisateur n'a pas ferme le Play In Editor.")

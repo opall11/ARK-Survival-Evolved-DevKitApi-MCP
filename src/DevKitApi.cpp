@@ -379,7 +379,7 @@ static bool MakeFName(const wchar_t* text, FNameRaw& out)
     return true;
 }
 
-// --- Liste blanche d'ecriture (exigence Opall) : seuls les packages sous l'une des racines de la liste peuvent etre
+// --- Liste blanche d'ecriture (securite) : seuls les packages sous l'une des racines de la liste peuvent etre
 // crees / dupliques / sauvegardes / modifies (graphs). Verifiee DANS la DLL, quel que soit l'appelant.
 // 2026-09-07 : la liste est LUE AU DEMARRAGE depuis le fichier DevKitApi_whitelist.txt place A COTE DE LA DLL
 // (une racine par ligne, '#' = commentaire, doit commencer par /Game/ et finit par '/'). Si le fichier manque ou ne
@@ -387,8 +387,6 @@ static bool MakeFName(const wchar_t* text, FNameRaw& out)
 // pour ajouter une racine : editer le fichier + relancer l'editeur.
 static const char* const kDefaultWriteRoots[] = {
     "/Game/Mods/DevKitApiTest/",
-    "/Game/Mods/OpallFlower/",
-    "/Game/Mods/InfiniteRifle/",
 };
 static std::vector<std::string> g_writeRoots(std::begin(kDefaultWriteRoots), std::end(kDefaultWriteRoots));
 static std::string              g_whitelistSource = "defaults (compiled in)";
@@ -404,7 +402,7 @@ static const wchar_t* ContentRoot()
             size_t slash = d.find_last_of(L"\\/", d.size() - 2);
             d = (slash == std::wstring::npos) ? L"" : d.substr(0, slash + 1);
         }
-        root = d.empty() ? L"G:\\DEVKIT\\ARKEditor\\Projects\\ShooterGame\\Content\\" : d + L"Projects\\ShooterGame\\Content\\";
+        root = d.empty() ? L"Projects\\ShooterGame\\Content\\" :d + L"Projects\\ShooterGame\\Content\\";
         FileLog("content root: %ls", root.c_str());
     }
     return root.c_str();
@@ -432,7 +430,7 @@ static bool IsWritablePackagePath(const std::string& pkg, std::string& why)
     return true;
 }
 
-// /Game/Mods/DevKitApiTest/Sub/Name -> G:\...\Content\Mods\DevKitApiTest\Sub\Name.uasset (et cree les dossiers)
+// /Game/Mods/DevKitApiTest/Sub/Name -> <DevKit>\Projects\ShooterGame\Content\Mods\DevKitApiTest\Sub\Name.uasset (et cree les dossiers)
 static std::wstring PackageToFilename(const std::string& pkg, bool createDirs)
 {
     std::wstring rel = Utf8ToWide(pkg.substr(6));   // apres "/Game/"
@@ -699,12 +697,26 @@ static std::string ErrReply(const Command* c, const std::string& msg) { return M
 
 // Phase 4 (ecriture de graphs) : add_variable / remove_variable / add_function / remove_graph / paste_t3d / compile_blueprint
 #include "DevKitApi_Phase4.h"
+#include "DevKitApi_Landscape.h"   // new_map / save_level / create_landscape (2026-11-04)
+#include "DevKitApi_Unlock.h"      // unlock_bp : natives cachees -> BlueprintCallable / BlueprintVisible (2026-11-05)
+#include "DevKitApi_Call.h"        // call_function : appelle une UFunction sur un objet vivant (2026-11-22)
+#include "DevKitApi_Shot.h"        // screenshot : capture l'image du jeu en PIE (2026-11-22)
+#include "DevKitApi_Spy.h"         // spy_start / spy_read / spy_stop : espion des fonctions Blueprint (2026-11-22)
+#include "DevKitApi_NativeSpy.h"   // nspy_start / nspy_read / nspy_stop : espion du moteur, fonctions C++ du jeu (2026-11-22)
+#include "DevKitApi_Trace.h"       // trace_start / trace_read / trace_stop : traceur de graph noeud par noeud (2026-12-05)
 
 // Execution d'une commande SUR LE THREAD PRINCIPAL. Aucun objet C++ a destructeur dans la fonction
 // SEH (contrainte /EHsc + __try) -> le corps C++ est dans ExecuteCommandBody, le __try dans un wrapper.
 static void ExecuteCommandBody(Command* c)
 {
     if (Phase4Command(c)) return;
+    if (LandscapeCommand(c)) return;
+    if (UnlockCommand(c)) return;
+    if (CallCommand(c)) return;
+    if (ShotCommand(c)) return;
+    if (SpyCommand(c)) return;
+    if (NSpyCommand(c)) return;
+    if (TraceCommand(c)) return;
     if (c->cmd == "log") {
         const JsonValue* t = JsonGet(c->args, "text");
         std::string text = t ? t->str : "";
@@ -968,7 +980,7 @@ static void DrainQueue()
 
 static LRESULT CALLBACK HookProc(int code, WPARAM wParam, LPARAM lParam)
 {
-    if (code >= 0 && g_running) DrainQueue();
+    if (code >= 0 && g_running) { AutoUnlockOnce(); DrainQueue(); }   // unlock_bp une fois l'editeur pret (2026-11-05)
     return CallNextHookEx(g_hook, code, wParam, lParam);
 }
 
@@ -978,7 +990,7 @@ static std::string RunOnMainThread(const std::string& idJson, const std::string&
 {
     // Delai d'attente : "timeout_ms" dans la requete, sinon 600 s pour load_asset (un blueprint de dino
     // charge des dizaines de dependances : >30 s constate sur Dodo_Character_BP), 30 s pour le reste.
-    DWORD timeoutMs = (cmd == "load_asset") ? 600000 : 30000;
+    DWORD timeoutMs = (cmd == "load_asset" || cmd == "create_landscape" || cmd == "save_level" || cmd == "new_map") ? 600000 : 30000;
     if (const JsonValue* t = JsonGet(args, "timeout_ms")) if (t->isNum && t->num > 0) timeoutMs = (DWORD)t->num;
     Command* c = new Command();
     c->idJson = idJson; c->cmd = cmd; c->args = args;
@@ -1100,6 +1112,9 @@ public:
     void ShutdownModule() override
     {
         FileLog("ShutdownModule");
+        SpyShutdown();   // aucun pointeur Func ne doit rester vers la DLL (espion, 2026-11-22)
+        NSpyShutdown();  // aucun saut ne doit rester vers la DLL (espion du moteur, 2026-11-22)
+        TraceShutdown(); // aucune case de GNatives ne doit rester vers la DLL (traceur, 2026-12-05)
         g_running = false;
         if (g_listenSock != INVALID_SOCKET) closesocket(g_listenSock);   // debloque accept()
         if (g_socketThread.joinable()) g_socketThread.join();
