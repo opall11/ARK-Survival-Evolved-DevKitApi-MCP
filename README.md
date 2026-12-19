@@ -1,6 +1,6 @@
 # DevKitApi — connect Claude Code to the ARK: Survival Evolved DevKit
 
-**Made by OPALL**, ARK mod creator on TikTok: https://www.tiktok.com/@opall_official (the mods shown in my videos were built with this tool).
+**Made by OPALL**, ARK content creator on TikTok: https://www.tiktok.com/@opall_official (some of my videos show mods built with this tool).
 
 DevKitApi lets an AI assistant (Claude Code) drive the ARK DevKit directly: find and load assets, read and write any
 property, duplicate Blueprints, create and compile new ones, add variables and functions, write Blueprint graphs, run
