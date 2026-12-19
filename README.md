@@ -1,5 +1,7 @@
 # DevKitApi — connect Claude Code to the ARK: Survival Evolved DevKit
 
+**Made by OPALL**, ARK mod creator on TikTok: https://www.tiktok.com/@opall_official (the mods shown in my videos were built with this tool).
+
 DevKitApi lets an AI assistant (Claude Code) drive the ARK DevKit directly: find and load assets, read and write any
 property, duplicate Blueprints, create and compile new ones, add variables and functions, write Blueprint graphs, run
 Play In Editor and send console commands. You describe the mod in plain words, the AI does the clicking.
@@ -343,6 +345,6 @@ tools/test_*.py        self-tests of call_function, screenshot, spy and native_s
 
 **PolyForm Noncommercial 1.0.0**: free to use, modify and share for any noncommercial purpose (personal, hobby,
 community, education, research). **Commercial use is not permitted** (selling the tool, bundling it in a paid
-product or service). See `LICENSE`. Made by OPALL with Claude Code. ARK: Survival Evolved and the ARK Dev Kit are
+product or service). See `LICENSE`. Made by OPALL ([TikTok](https://www.tiktok.com/@opall_official)) with Claude Code. ARK: Survival Evolved and the ARK Dev Kit are
 property of Studio Wildcard; this project is not affiliated with them. `third_party/Detours.4.0.1` is Microsoft
 Detours, MIT license (see `third_party/Detours.4.0.1/LICENSE.md`).
